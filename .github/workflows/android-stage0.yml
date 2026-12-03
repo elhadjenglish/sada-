@@ -11,6 +11,7 @@ on:
     paths:
       - 'android-poc/**'
       - 'android-poc.zip'
+      - 'sada.zip'
       - 'src/**'
       - 'public/**'
       - 'index.html'
@@ -30,6 +31,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # If the web project was uploaded as sada.zip, unpack it over the repository so the build uses its src/, public/ etc.
+      # (the web interface is built from the repository's src/ folder; a zip that is only stored is not read otherwise).
+      - name: Use sada.zip if present
+        run: |
+          set -euo pipefail
+          if [ -f sada.zip ]; then
+            rm -rf /tmp/sadaweb && mkdir /tmp/sadaweb && unzip -q sada.zip -d /tmp/sadaweb
+            top=$(ls /tmp/sadaweb | head -1)
+            [ -f "/tmp/sadaweb/$top/package.json" ] && root="/tmp/sadaweb/$top" || root=/tmp/sadaweb
+            [ -f "$root/package.json" ] || { echo "::error::sada.zip has no package.json"; exit 1; }
+            for d in src public tests; do [ -d "$root/$d" ] && { rm -rf "$d"; cp -r "$root/$d" "$d"; }; done
+            for f in index.html package.json vite.config.js; do [ -f "$root/$f" ] && cp "$root/$f" "$f"; done
+            echo "Using the web source from sada.zip"
+          else
+            echo "Using the repository's own src/ folder"
+          fi
+          ls src/screens
 
       - name: Find the app (android-poc folder or android-poc.zip)
         run: |
