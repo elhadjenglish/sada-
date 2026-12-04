@@ -7,6 +7,9 @@ import { speakOnce } from '../lib/speech.js';
 import { recordingSupported, startRecording, micMessage } from '../lib/recorder.js';
 import { Icon, Ar, Bi, Spinner, toast, DemoTag } from '../ui.jsx';
 import { ProgressBar } from './Today.jsx';
+import Rush from './Rush.jsx';
+import Battle from './Battle.jsx';
+import { loadRushStats } from '../lib/rush.js';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -20,7 +23,11 @@ export default function Practice({ go }) {
   const [exSource, setExSource] = useState(null);
   const results = useRef({});
   const lang = 'en'; // Practice is for learning English: always English, whatever the explanation language
-  const targets = useMemo(() => pickTargets(s.words, 6), [phase === 'start' ? s.words : null]); // eslint-disable-line
+  const [rush, setRush] = useState(false);
+  const targets = useMemo(() => pickTargets(s.words.filter((w) => w.kind !== 'phrase'), 6), [phase === 'start' ? s.words : null]); // eslint-disable-line
+
+  if (rush === 'duel') return <Battle onClose={() => setRush(false)} />;
+  if (rush) return <Rush onClose={() => setRush(false)} />;
 
   if (s.words.length === 0) {
     return (
@@ -31,6 +38,7 @@ export default function Practice({ go }) {
           <p className="muted">There are no fixed lessons here. Catch a few words while listening, and Sada writes exercises around exactly those words.</p>
           <button className="btn primary" onClick={() => go('listen')}>Catch your first words</button>
         </div>
+        <RushEntry onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
       </div>
     );
   }
@@ -138,8 +146,23 @@ export default function Practice({ go }) {
         <button className="btn primary big" onClick={() => start(true)}>Start personal session</button>
         <button className="btn ghost wide" onClick={() => start(false)}>Quick drill (offline)</button>
       </section>
+      <RushEntry onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
       <p className="fine">Personal sessions mix meaning, context, gap-fill, sentence building, translation, explaining in your own words, and saying the word aloud. Open answers are judged by meaning, so there’s more than one right way to say it.</p>
     </div>
+  );
+}
+
+function RushEntry({ onPlay, onDuel }) {
+  const best = loadRushStats().best;
+  return (
+    <section className="card rush-card-entry">
+      <p className="h3">Speaking Rush</p>
+      <p className="muted small">Words fall. Say them before they land. Your saved words and tricky English sounds{best ? ` · best ${best}` : ''}.</p>
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn primary big grow" onClick={onPlay}>Play</button>
+        <button className="btn big grow rush-duel-btn" onClick={onDuel}>Duel a player</button>
+      </div>
+    </section>
   );
 }
 

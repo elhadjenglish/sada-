@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { setProfile } from '../lib/store.js';
 import { LEVELS } from '../lib/episodes.js';
-import { Rings, Ar, Icon } from '../ui.jsx';
+import { Ar, Icon } from '../ui.jsx';
+import HeroDemo from '../components/HeroDemo.jsx';
 
 // The podcasts stay English; this is the language Sada explains words and answers questions in.
 const LANGS = [
@@ -39,7 +40,7 @@ export default function Onboarding() {
 
       {step === 0 && (
         <section className="onb-hero">
-          <Rings size={200} word="helpful" />
+          <HeroDemo />
           <h1 className="display">Every word you catch<br />becomes yours.</h1>
           <p className="lede">Listen to real English. When a word slips past you, tap it or just ask. Sada explains it, keeps it, and brings it back until it sticks.</p>
           <button className="btn primary big" onClick={() => setStep(1)}>Get started</button>

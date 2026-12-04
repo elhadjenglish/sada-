@@ -62,3 +62,21 @@ export function idxOfFraction(sentences, f) {
   }
   return Math.max(0, sentences.length - 1);
 }
+
+// ---- Sada Wallpaper: save the image / set it as the wallpaper (all on the device) ----
+let wallpaperCb = null;
+/** target: 'save' | 'home' | 'lock' | 'both'. base64 = PNG without the data: prefix. Result arrives as { ok, message }. */
+export function nativeWallpaper(target, base64, name) {
+  return new Promise((resolve) => {
+    if (!N || !N.applyWallpaper) return resolve({ ok: false, message: 'Not available outside the Sada app.' });
+    wallpaperCb = resolve;
+    try { N.applyWallpaper(target, base64, name); } catch (e) { wallpaperCb = null; resolve({ ok: false, message: 'Could not hand the image to Android.' }); }
+  });
+}
+if (typeof window !== 'undefined') {
+  window.__sadaWallpaperDone = (ok, message) => { const cb = wallpaperCb; wallpaperCb = null; cb?.({ ok: !!ok, message }); };
+}
+
+// ---- Sada Capture: words picked from other apps are queued by Android and saved here ----
+export function nativeDrainCaptures() { return N && N.drainCaptures ? json(N.drainCaptures(), []) : []; }
+export const nativeAddCaptureTile = () => N?.addCaptureTile?.();

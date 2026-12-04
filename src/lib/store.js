@@ -131,6 +131,7 @@ export function saveWord(entry) {
       id,
       word: entry.word,
       lemma: entry.lemma || entry.word,
+      kind: entry.kind === 'phrase' ? 'phrase' : 'word',
       pos: entry.pos || '',
       ipa: entry.ipa || '',
       meaning_en: entry.meaning_en || '',

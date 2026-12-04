@@ -64,3 +64,8 @@ export async function transcribe(base64Wav, { keywords, languages } = {}) {
   if (typeof data.text !== 'string') throw new Error('No transcript came back. Try again.');
   return { text: data.text, source: data.source || 'unknown' };
 }
+
+/** Speaking Rush Duel rooms (no AI involved; same server, same connection path as the other /api calls). */
+export function battleApi(body) {
+  return post('/api/battle', body, { timeoutMs: 8000 });
+}

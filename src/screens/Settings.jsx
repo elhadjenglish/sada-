@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useStore, setSettings, setProfile, resetAll, storageWorks } from '../lib/store.js';
 import { LEVELS } from '../lib/episodes.js';
 import { pingAI } from '../lib/ai.js';
-import { nativeAvailable, nativeOpenDiagnostics } from '../lib/native.js';
+import { nativeAvailable, nativeOpenDiagnostics, nativeAddCaptureTile } from '../lib/native.js';
 import { Icon, Spinner } from '../ui.jsx';
 
 export default function Settings({ onClose }) {
@@ -83,6 +83,13 @@ export default function Settings({ onClose }) {
       <section className="set-group">
         {nativeAvailable && (
           <button className="btn ghost" onClick={nativeOpenDiagnostics}>Audio diagnostics</button>
+        )}
+        {nativeAvailable && (
+          <>
+            <p className="label">Sada Capture</p>
+            <p className="fine">Learn words from any app: open Quick Settings, tap <b>Sada Capture</b>, allow the one-time screen picture, then tap the word. The picture stays on this phone and is never saved.</p>
+            <button className="btn secondary" onClick={nativeAddCaptureTile}>Add Sada Capture to Quick Settings</button>
+          </>
         )}
         <p className="label">Your data</p>
         <p className="fine">Words and progress are stored on this device{storageWorks() ? '' : ' (storage is blocked in this browser, so they will be lost when you close it)'}.</p>

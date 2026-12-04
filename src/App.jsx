@@ -1,6 +1,8 @@
-import React, { useState } from 'react';
-import { useStore } from './lib/store.js';
-import { Icon, Toaster, DemoBanner } from './ui.jsx';
+import React, { useEffect, useState } from 'react';
+import { useStore, saveWord } from './lib/store.js';
+import { Icon, Toaster, DemoBanner, toast } from './ui.jsx';
+import { nativeAvailable, nativeDrainCaptures } from './lib/native.js';
+import { captureToEntry } from './lib/capture.js';
 import Onboarding from './screens/Onboarding.jsx';
 import Today from './screens/Today.jsx';
 import Listen from './screens/Listen.jsx';
@@ -20,6 +22,22 @@ export default function App() {
   const [tab, setTab] = useState('today');
   const [episodeId, setEpisodeId] = useState(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // Words captured from other apps (Sada Capture tile) are saved here, whichever screen is open.
+  const done = !!s.profile?.done;
+  useEffect(() => {
+    if (!nativeAvailable || !done) return undefined;
+    const drain = () => {
+      for (const ev of nativeDrainCaptures()) {
+        const entry = captureToEntry(ev);
+        if (entry) { saveWord(entry); toast(`Saved “${entry.word}” from your screen`); }
+      }
+    };
+    drain();
+    const t = setInterval(drain, 2000);
+    document.addEventListener('visibilitychange', drain);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', drain); };
+  }, [done]);
 
   if (!s.profile?.done) return <><DemoBanner /><Onboarding /><Toaster /></>;
 

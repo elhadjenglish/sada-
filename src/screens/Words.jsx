@@ -5,6 +5,7 @@ import { norm } from '../lib/text.js';
 import { speakOnce } from '../lib/speech.js';
 import { Icon, Sheet, Ar, toast } from '../ui.jsx';
 import { highlight } from './Today.jsx';
+import Wallpaper from './Wallpaper.jsx';
 
 const FILTERS = ['all', 'new', 'learning', 'review', 'mastered', 'struggling'];
 const FILTER_LABEL = { all: 'All', struggling: 'Struggling', ...STATUS_LABEL };
@@ -25,6 +26,8 @@ export default function Words({ go }) {
   }, [s.words, f, q]);
 
   const open = s.words.find((w) => w.id === openId);
+  const [wp, setWp] = useState(false);
+  if (wp) return <Wallpaper onClose={() => setWp(false)} />;
 
   if (s.words.length === 0) {
     return (
@@ -34,6 +37,7 @@ export default function Words({ go }) {
           <p className="h3">Your collection starts in your ears.</p>
           <p className="muted">Open an episode and tap a word you don’t know. Its meaning, the sentence you heard it in, and where it came from all land here.</p>
           <button className="btn primary" onClick={() => go('listen')}>Open an episode</button>
+          <button className="btn secondary" onClick={() => setWp(true)}>Wallpaper</button>
         </div>
       </div>
     );
@@ -41,7 +45,7 @@ export default function Words({ go }) {
 
   return (
     <div className="screen">
-      <header className="top"><h1 className="h1">Words <span className="count">{s.words.length}</span></h1></header>
+      <header className="top row"><h1 className="h1 grow">Words <span className="count">{s.words.length}</span></h1><button className="btn secondary small" onClick={() => setWp(true)}>Wallpaper</button></header>
       <label className="search">
         <Icon name="search" size={18} />
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search your words" aria-label="Search your words" />
@@ -62,7 +66,7 @@ export default function Words({ go }) {
                 <button className="word-row" onClick={() => setOpenId(w.id)}>
                   <span className={`dot st-${st}`} aria-hidden="true" />
                   <span className="wr-main">
-                    <span className="wr-word">{w.word}{isStruggling(w) && <span className="flag">asked {w.asks}×</span>}</span>
+                    <span className="wr-word">{w.word}{w.kind === 'phrase' && <span className="flag">phrase</span>}{isStruggling(w) && <span className="flag">asked {w.asks}×</span>}</span>
                     <span className="wr-mean">
                       {lang !== 'en' && w.meaning_ar ? <Ar>{w.meaning_ar}</Ar> : w.meaning_en}
                     </span>

@@ -1,0 +1,402 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useStore, logActivity } from '../lib/store.js';
+import { speakOnce } from '../lib/speech.js';
+import { nativeAvailable, nativePause } from '../lib/native.js';
+import { battleApi } from '../lib/ai.js';
+import { Icon } from '../ui.jsx';
+import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS } from '../lib/battle.js';
+import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+
+const laneX = (lane) => 50 + (lane - 1) * 27;
+const POLL_MS = 700;
+
+let ac = null;
+function sfx(kind) {
+  try {
+    if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; ac = new C(); }
+    if (ac.state === 'suspended') ac.resume();
+    const notes = { perfect: [[880, 0.07], [1320, 0.12]], good: [[660, 0.1]], wrong: [[180, 0.18, 'sawtooth']],
+      lost: [[220, 0.12, 'square']], go: [[740, 0.12]], win: [[523, 0.1], [659, 0.1], [784, 0.1], [1046, 0.25]] }[kind] || [];
+    let t = ac.currentTime;
+    for (const [f, d, type] of notes) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = type || 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d + 0.02); t += d * 0.8;
+    }
+  } catch {}
+}
+
+const CONN = { ok: 'Connected', weak: 'Weak connection', lost: 'Disconnected' };
+const REASON = {
+  'opponent-left': 'Your opponent left the match.',
+  'you-left': 'You left the match.',
+  'opponent-lost': 'Your opponent lost their connection. Their score is what reached the server.',
+  finished: '',
+};
+
+export default function Battle({ onClose }) {
+  const s = useStore();
+  const name = (s.profile?.name || 'Player').slice(0, 20);
+  const support = useMemo(() => rushVoiceSupport(), []);
+  const [phase, setPhase] = useState('lobby'); // lobby | waiting | count | play | ending | over
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [code, setCode] = useState('');
+  const [joinCode, setJoinCode] = useState('');
+  const [quick, setQuick] = useState(false);
+  const [quickSlow, setQuickSlow] = useState(false);
+  const [opp, setOpp] = useState(null);
+  const [net, setNet] = useState('ok');
+  const [mic, setMic] = useState('idle');
+  const [caption, setCaption] = useState(null);
+  const [micTrouble, setMicTrouble] = useState(false);
+  const [fx, setFx] = useState([]);
+  const [shake, setShake] = useState(false);
+  const [end, setEnd] = useState(null);
+  const [, setFrame] = useState(0);
+
+  const sess = useRef(null);       // { code, pid, token, seed, startAt }
+  const sched = useRef(null);
+  const clock = useRef(null);      // { offset, rtt }
+  const log = useRef([]);
+  const rep = useRef(null);        // my live replay
+  const missedShown = useRef(new Set());
+  const phaseRef = useRef('lobby');
+  const voice = useRef(null);
+  const listening = useRef(false);
+  const speaking = useRef(false);
+  const speakingSince = useRef(0);
+  const tech = useRef(0);
+  const restartT = useRef(null);
+  const fails = useRef(0);
+  const fxId = useRef(1);
+
+  const setP = (p) => { phaseRef.current = p; setPhase(p); };
+  const mt = () => Date.now() + (clock.current?.offset || 0) - (sess.current?.startAt || Date.now());
+
+  const addFx = (lane, y, text, cls) => {
+    const id = fxId.current++;
+    setFx((f) => [...f.slice(-6), { id, x: lane == null ? 50 : Math.max(26, Math.min(74, laneX(lane))), y, text, cls }]);
+    setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
+  };
+
+  /* ---------- server ---------- */
+  const call = async (body) => {
+    const sent = Date.now();
+    const r = await battleApi(body);
+    if (typeof r.now === 'number') clock.current = clockSample(clock.current, sent, Date.now(), r.now);
+    return r;
+  };
+
+  const startSession = (r) => {
+    sess.current = { code: r.code, pid: r.pid, token: r.token, seed: r.seed, startAt: r.startAt || null };
+    sched.current = duelSchedule(r.seed);
+    log.current = []; rep.current = null; missedShown.current = new Set();
+    setCode(r.code);
+    if (r.opponent) setOpp({ name: r.opponent, conn: 'ok' });
+    setP(r.startAt ? 'count' : 'waiting');
+  };
+
+  const act = async (kind) => {
+    setError(''); setBusy(kind);
+    try {
+      if (nativeAvailable) { try { nativePause(); } catch {} }
+      sfx('go');
+      const body = kind === 'join' ? { action: 'join', code: joinCode.trim().toUpperCase(), name } : { action: kind, name };
+      const r = await call(body);
+      setQuick(kind === 'quick' && !!r.waiting);
+      setQuickSlow(false);
+      startSession(r);
+    } catch (e) { setError(e.message || 'Could not reach the duel server.'); }
+    setBusy('');
+  };
+
+  // polling: opponent status, shared start time, results
+  useEffect(() => {
+    if (!['waiting', 'count', 'play', 'ending'].includes(phase)) return undefined;
+    let stop = false, timer = 0;
+    const waitStart = Date.now();
+    let lastRequeue = Date.now();
+    const poll = async () => {
+      if (stop || !sess.current) return;
+      const { code: c, pid, token } = sess.current;
+      const p = phaseRef.current;
+      try {
+        const r = await call({ action: 'poll', code: c, pid, token, ...(p === 'play' || p === 'ending' ? { log: log.current } : {}), ...(p === 'ending' ? { final: true } : {}) });
+        fails.current = 0; setNet('ok');
+        if (r.opp) setOpp(r.opp);
+        if (r.startAt && !sess.current.startAt) { sess.current.startAt = r.startAt; setQuick(false); setP('count'); }
+        if (r.end) { finish(r.end); return; }
+        if (phaseRef.current === 'waiting' && quick) {
+          if (Date.now() - lastRequeue > 10000) { lastRequeue = Date.now(); call({ action: 'requeue', code: c }).catch(() => {}); }
+          if (Date.now() - waitStart > 45000) setQuickSlow(true);
+        }
+      } catch (e) {
+        if (/ended/i.test(e.message || '')) { setError('This match has ended.'); setP('lobby'); return; }
+        fails.current += 1;
+        if (fails.current >= 2) setNet('reconnecting');
+      }
+      if (!stop) timer = setTimeout(poll, phaseRef.current === 'waiting' ? 1000 : POLL_MS);
+    };
+    poll();
+    return () => { stop = true; clearTimeout(timer); };
+  }, [phase === 'lobby' || phase === 'over' ? 'off' : 'on', quick]); // eslint-disable-line
+
+  /* ---------- voice ---------- */
+  const listen = () => {
+    if (phaseRef.current !== 'play' || listening.current || !voice.current) return;
+    listening.current = true;
+    voice.current.start();
+  };
+  const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
+
+  const onResult = (alts, conf) => {
+    if (phaseRef.current !== 'play' || !sched.current) return;
+    let t = Math.round(mt());
+    const prev = log.current[log.current.length - 1];
+    if (prev && t - prev.t < MIN_GAP_MS) t = prev.t + MIN_GAP_MS;
+    if (t < 0) return;
+    log.current = [...log.current, { t, alts: (alts || []).slice(0, 5).map((a) => String(a).slice(0, 80)), conf: (conf || []).slice(0, 5) }];
+    const before = rep.current?.events.length || 0;
+    rep.current = replayDuel(sched.current, log.current, t);
+    setCaption({ text: alts?.[0] || '', ok: rep.current.events.slice(before).some((e) => e.type === 'hit') });
+    for (const e of rep.current.events.slice(before)) {
+      if (e.type === 'hit') {
+        const w = sched.current[e.i];
+        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade);
+        sfx(e.grade === 'perfect' ? 'perfect' : 'good');
+      } else if (e.type === 'wrong') {
+        addFx(null, 0.4, `Heard “${e.heard}” · −30`, 'wrong'); sfx('wrong');
+        setShake(true); setTimeout(() => setShake(false), 380);
+      } else if (e.type === 'unclear') addFx(null, 0.4, 'Didn’t catch that', 'unclear');
+    }
+  };
+
+  const onVoice = (e) => {
+    switch (e.type) {
+      case 'ready': setMic('listening'); break;
+      case 'speech': speaking.current = true; speakingSince.current = Date.now(); setMic('hearing'); break;
+      case 'endspeech': setMic('thinking'); break;
+      case 'partial': setCaption({ text: e.text, live: true }); break;
+      case 'result': tech.current = 0; setMicTrouble(false); onResult(e.alts, e.conf); again(60); break;
+      case 'permission': if (e.granted) again(100); else { setMicTrouble(true); again(2000); } break;
+      case 'error':
+        if (e.kind === 'neutral') again(60);
+        else if (e.kind === 'busy') again(400);
+        else { tech.current += 1; if (tech.current >= 2) setMicTrouble(true); again(e.kind === 'technical' ? 1200 : 2500); }
+        break;
+      default: break;
+    }
+  };
+
+  useEffect(() => {
+    voice.current = createRushVoice((e) => onVoice(e));
+    const vis = () => { if (!document.hidden && phaseRef.current === 'play') again(200); };
+    document.addEventListener('visibilitychange', vis);
+    return () => {
+      document.removeEventListener('visibilitychange', vis);
+      clearTimeout(restartT.current); voice.current?.destroy();
+      const ss = sess.current;
+      if (ss && !['over', 'lobby'].includes(phaseRef.current)) battleApi({ action: 'leave', code: ss.code, pid: ss.pid, token: ss.token }).catch(() => {});
+    };
+  }, []); // eslint-disable-line
+
+  /* ---------- clock-driven frames ---------- */
+  useEffect(() => {
+    if (!['count', 'play', 'ending'].includes(phase)) return undefined;
+    let raf = 0;
+    const loop = () => {
+      const t = mt();
+      if (phaseRef.current === 'count' && t >= 0) { sfx('go'); setP('play'); again(0); }
+      if (phaseRef.current === 'play' && sched.current) {
+        for (const w of sched.current) {
+          if (t > w.at + w.fallMs + GRACE_MS && !missedShown.current.has(w.i) && !rep.current?.cleared.has(w.i)) {
+            missedShown.current.add(w.i);
+            addFx(w.lane, 1, `Missed “${w.word}”`, 'lost'); sfx('lost');
+          }
+        }
+        if (t > duelLength(sched.current)) {
+          voice.current?.stop(); listening.current = false;
+          setMic('idle'); setP('ending');
+        }
+      }
+      setFrame((n) => (n + 1) % 1e6);
+      raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    return () => cancelAnimationFrame(raf);
+  }, [phase]); // eslint-disable-line
+
+  function finish(e) {
+    clearTimeout(restartT.current); voice.current?.stop(); listening.current = false;
+    setEnd(e); setP('over');
+    if (e.winner === 'me') sfx('win');
+    const said = (e.me?.perfect || 0) + (e.me?.good || 0);
+    if (said > 0) logActivity('spoken', said);
+  }
+
+  const leave = () => {
+    const ss = sess.current;
+    if (ss && !['over', 'lobby'].includes(phaseRef.current)) battleApi({ action: 'leave', code: ss.code, pid: ss.pid, token: ss.token }).catch(() => {});
+    sess.current = null;
+    clearTimeout(restartT.current); voice.current?.stop();
+    onClose();
+  };
+
+  const backToLobby = () => { sess.current = null; setEnd(null); setOpp(null); setCode(''); setFx([]); setCaption(null); setP('lobby'); };
+
+  const share = async () => {
+    const text = `Duel me in Sada Speaking Rush! Room code: ${code}`;
+    try {
+      if (navigator.share) { await navigator.share({ text }); return; }
+      await navigator.clipboard.writeText(code);
+      setError('Code copied.');
+    } catch { setError(`Your code is ${code}`); }
+  };
+
+  /* ---------- screens ---------- */
+  if (phase === 'lobby') {
+    return (
+      <div className="rush rush-intro duel" role="dialog" aria-label="Speaking Rush Duel">
+        <button className="rush-x" onClick={leave} aria-label="Close"><Icon name="close" /></button>
+        <p className="duel-vs" aria-hidden="true"><span className="me">YOU</span><b>VS</b><span className="them">?</span></p>
+        <h1 className="rush-title">Duel</h1>
+        <p className="rush-sub">Same words, same time. Best pronunciation wins.</p>
+        <ul className="rush-how">
+          <li><b>30 words</b> fall for both of you at exactly the same moment.</li>
+          <li><b>Quality wins:</b> Perfect 100, Close 60. Speed adds at most 20%, so rushing doesn’t win.</li>
+          <li>Wrong word −30. Noise or a glitch never counts as a mistake. A slow connection never changes your words.</li>
+        </ul>
+        {!support && <p className="error">Speech recognition isn’t available here. Play in the Sada Android app or in Chrome.</p>}
+        <button className="btn primary big rush-go" disabled={!support || !!busy} onClick={() => act('quick')}>{busy === 'quick' ? 'Connecting…' : 'Quick match'}</button>
+        <button className="btn big duel-alt" disabled={!support || !!busy} onClick={() => act('create')}>{busy === 'create' ? 'Creating…' : 'Create a room for a friend'}</button>
+        <div className="duel-join">
+          <input className="input" value={joinCode} onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4))}
+            placeholder="CODE" aria-label="Room code" autoCapitalize="characters" inputMode="text" />
+          <button className="btn duel-alt" disabled={!support || joinCode.length !== 4 || !!busy} onClick={() => act('join')}>{busy === 'join' ? 'Joining…' : 'Join'}</button>
+        </div>
+        {error && <p className="error" role="alert">{error}</p>}
+        <p className="fine">Uses the Sada server (no AI). Only the words your phone heard are sent, never your voice.</p>
+      </div>
+    );
+  }
+
+  if (phase === 'waiting') {
+    return (
+      <div className="rush rush-intro duel" role="dialog" aria-label="Waiting for a player">
+        <button className="rush-x" onClick={leave} aria-label="Cancel"><Icon name="close" /></button>
+        <div className="duel-radar" aria-hidden="true"><i /><i /><i /></div>
+        {quick ? (
+          <>
+            <h2 className="rush-title small">Finding a player…</h2>
+            <p className="rush-sub">{quickSlow ? 'Nobody else is looking right now. Invite a friend with this code instead:' : 'The match starts as soon as someone joins.'}</p>
+            {quickSlow && <p className="duel-code">{code}</p>}
+          </>
+        ) : (
+          <>
+            <h2 className="rush-title small">Your room</h2>
+            <p className="duel-code" aria-label={`Room code ${code.split('').join(' ')}`}>{code}</p>
+            <p className="rush-sub">Send this code to your friend. The match starts when they join.</p>
+          </>
+        )}
+        {(!quick || quickSlow) && <button className="btn primary big rush-go" onClick={share}>Share the code</button>}
+        {error && <p className="fine">{error}</p>}
+        {net === 'reconnecting' && <p className="error">Reconnecting…</p>}
+        <button className="btn ghost wide" onClick={leave}>Cancel</button>
+      </div>
+    );
+  }
+
+  if (phase === 'over' && end) {
+    const me = end.me || {}, them = end.opp || {};
+    const title = end.winner === 'me' ? 'You win!' : end.winner === 'opp' ? `${them.name} wins` : 'Draw';
+    const rows = [['Score', me.score, them.score], ['Perfect', me.perfect, them.perfect], ['Close', me.good, them.good],
+      ['Wrong', me.wrong, them.wrong], ['Missed', me.missed, them.missed], ['Best combo', me.bestCombo, them.bestCombo]];
+    return (
+      <div className="rush rush-over duel" role="dialog" aria-label="Duel results">
+        <button className="rush-x" onClick={leave} aria-label="Close"><Icon name="close" /></button>
+        <p className={`duel-result ${end.winner}`}>{title}</p>
+        {REASON[end.reason] && <p className="rush-sub">{REASON[end.reason]}</p>}
+        <div className="duel-table" role="table">
+          <div className="duel-row head" role="row"><span /><b className="me">You</b><b className="them">{them.name}</b></div>
+          {rows.map(([k, a, b]) => (
+            <div className="duel-row" role="row" key={k}><span>{k}</span><b className={a > b && k !== 'Wrong' && k !== 'Missed' ? 'lead' : ''}>{a ?? 0}</b><b>{b ?? 0}</b></div>
+          ))}
+        </div>
+        <section className="rush-practise">
+          {me.bestWord && <p className="fine">Your best word: <b>{me.bestWord}</b>{them.bestWord ? ` · ${them.name}’s: ${them.bestWord}` : ''}</p>}
+          {me.hardWords?.length > 0 && <p className="label">Your hardest words</p>}
+          {(me.hardWords || []).map((w) => (
+            <button key={w} className="rush-say" onClick={() => speakOnce(w)} aria-label={`Hear ${w}`}><span>{w}</span><Icon name="speaker" size={20} /></button>
+          ))}
+        </section>
+        <button className="btn primary big rush-go" onClick={backToLobby}>New duel</button>
+        <button className="btn ghost wide" onClick={leave}>Done</button>
+      </div>
+    );
+  }
+
+  // count / play / ending
+  const t = mt();
+  const words = sched.current || [];
+  const cleared = rep.current?.cleared || new Map();
+  const visible = phase === 'play' ? words.filter((w) => {
+    if (cleared.has(w.i) || t < w.at) return false;
+    const land = w.at + w.fallMs;
+    if (t <= land) return true;
+    return speaking.current && t <= land + GRACE_MS && Date.now() - speakingSince.current < GRACE_MS + 1000;
+  }) : [];
+  const mine = rep.current || { score: 0, combo: 0, done: 0 };
+  const done = words.filter((w) => t > w.at + w.fallMs + GRACE_MS || cleared.has(w.i)).length;
+  return (
+    <div className={`rush rush-play duel${shake ? ' shake' : ''}`} role="application" aria-label="Duel">
+      <header className="duel-hud">
+        <div className="duel-side me">
+          <span className="duel-name">You</span>
+          <span className="duel-score">{mine.score}</span>
+          {mine.combo >= 2 && <span className="rush-combo">combo {mine.combo}</span>}
+        </div>
+        <div className="duel-mid">
+          <div className="duel-bar"><i style={{ width: `${Math.min(100, (done / DUEL_WORDS) * 100)}%` }} /></div>
+          <span>{Math.min(done, DUEL_WORDS)}/{DUEL_WORDS}</span>
+        </div>
+        <div className={`duel-side them ${opp?.conn || 'ok'}`}>
+          <span className="duel-name"><i className="duel-conn" aria-hidden="true" />{opp?.name || 'Opponent'}</span>
+          <span className="duel-score">{opp?.score ?? 0}</span>
+          <span className="duel-state">{opp?.left ? 'Left' : opp?.conn && opp.conn !== 'ok' ? CONN[opp.conn] : opp?.combo >= 2 ? `combo ${opp.combo}` : ''}</span>
+        </div>
+      </header>
+
+      <div className="rush-field">
+        {phase === 'count' && <div className="rush-count" key={Math.ceil(-t / 1000)}>{t < 0 ? Math.max(1, Math.ceil(-t / 1000)) : 'Go!'}</div>}
+        {phase === 'ending' && <div className="rush-banner">Waiting for the result…</div>}
+        {visible.map((w) => {
+          const y = Math.min(1, (t - w.at) / w.fallMs);
+          return (
+            <span key={w.i} className={`rw ${w.kind}${y > 0.82 ? ' danger' : ''}${w.word.length > 12 ? ' xl' : w.word.length > 9 ? ' long' : ''}`}
+              style={{ left: `${laneX(w.lane)}%`, top: `calc(${y * 100}% - ${y * 52}px)` }}>{w.word}</span>
+          );
+        })}
+        {fx.map((e) => (
+          <span key={e.id} className={`rush-fx ${e.cls}`} style={{ left: `${e.x}%`, top: `calc(${e.y * 100}% - ${e.y * 52}px)` }}>{e.text}</span>
+        ))}
+        <div className="rush-ground" />
+      </div>
+
+      {(net === 'reconnecting' || micTrouble) && (
+        <p className="duel-alert" role="status">
+          {net === 'reconnecting' ? 'Reconnecting… keep playing, your words are saved.' : 'The speech service isn’t answering. Words keep falling; this is not counted as wrong pronunciation.'}
+        </p>
+      )}
+      <footer className={`rush-mic ${mic}`}>
+        <span className="rush-dot" />
+        <span className="rush-cap">
+          {caption?.text ? <span className={caption.live ? 'live' : caption.ok ? 'ok' : 'no'}>“{caption.text}”</span>
+            : phase === 'count' ? 'Get ready…' : mic === 'listening' ? 'Listening… say a word' : mic === 'thinking' ? 'Checking…' : mic === 'hearing' ? 'Hearing you…' : 'Starting the microphone…'}
+        </span>
+        <button className="duel-quit" onClick={leave} aria-label="Leave the match"><Icon name="close" size={18} /></button>
+      </footer>
+    </div>
+  );
+}
