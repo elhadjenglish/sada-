@@ -5,20 +5,26 @@ import { randomBytes } from 'node:crypto';
 import { guard, readBody } from './_guard.js';
 import { pipe, redisReady, RedisDown } from './_redis.js';
 import {
-  duelSchedule, duelLength, replayDuel, duelWinner, logProblem, cleanLog, roomCode, validCode,
+  duelSchedule, duelLength, replayDuel, duelWinner, logProblem, cleanLog, roomCode, validCode, connection, decideEnd,
 } from '../src/lib/battle.js';
 
 export const config = { maxDuration: 10 };
 
 const TTL = 1800;                // rooms live 30 minutes
 const START_DELAY = 5000;        // shared countdown after the second player joins
-export const WEAK_MS = 5000;     // opponent shown as "weak connection"
-export const LOST_MS = 20000;    // opponent counted as disconnected
 const QUEUE = 'sb:q';
 const k = (code, part = '') => `sb:r:${code}${part}`;
 const now = () => Date.now();
 const cleanName = (n) => String(n || '').replace(/[^\p{L}\p{N} ._-]/gu, '').trim().slice(0, 20) || 'Player';
 const parse = (s) => { try { return s ? JSON.parse(s) : null; } catch { return null; } };
+
+/** The shared result, seen from one player's side. */
+export function viewEnd(r, pid) {
+  const oid = pid === 'A' ? 'B' : 'A';
+  const winner = r.winner === pid ? 'me' : r.winner === oid ? 'opp' : 'draw';
+  const reason = r.reason === 'finished' ? 'finished' : `${r.loser === pid ? 'you' : 'opponent'}-${r.reason}`;
+  return { winner, reason, me: r[pid], opp: r[oid] };
+}
 
 function pub(r) {
   if (!r) return null;
@@ -109,9 +115,9 @@ export default async function handler(req, res) {
         const pid = b.pid === 'B' ? 'B' : 'A';
         const oid = pid === 'A' ? 'B' : 'A';
         if (!validCode(code)) return res.status(400).json({ error: 'Bad room.' });
-        const [meta, seatMe, seatOpp, start, stMe, stOpp] = await pipe([
+        const [meta, seatMe, seatOpp, start, stMe, stOpp, endSaved] = await pipe([
           ['GET', k(code)], ['GET', k(code, `:p:${pid}`)], ['GET', k(code, `:p:${oid}`)],
-          ['GET', k(code, ':start')], ['GET', k(code, `:s:${pid}`)], ['GET', k(code, `:s:${oid}`)],
+          ['GET', k(code, ':start')], ['GET', k(code, `:s:${pid}`)], ['GET', k(code, `:s:${oid}`)], ['GET', k(code, ':end')],
         ]);
         const m = parse(meta), me = parse(seatMe);
         if (!m || !me) return res.status(404).json({ error: 'This match has ended.', gone: true });
@@ -119,47 +125,57 @@ export default async function handler(req, res) {
         const t0 = Number(start) || null;
         const n = now();
         const nowT = t0 ? n - t0 : -1;
-        const prev = parse(stMe) || { log: [] };
-        const state = { log: prev.log, lastSeen: n, final: !!prev.final, left: !!prev.left };
-        if (b.action === 'leave') {
-          state.left = true;
-          if (!t0) { const [q] = await pipe([['GET', QUEUE]]); if (q === code) await pipe([['DEL', QUEUE]]); } // stop waiting for a match
-        }
-        if (Array.isArray(b.log) && t0 && !state.final) {
-          const log = cleanLog(b.log);
-          const bad = logProblem(log, nowT);
-          if (bad) return res.status(400).json({ error: `Rejected: ${bad}.` });
-          if (log.length >= prev.log.length) state.log = log; // logs only grow; an older (delayed) copy never replaces a newer one
-        }
-        if (b.final && t0) state.final = true;
-        await pipe([['SET', k(code, `:s:${pid}`), JSON.stringify(state), 'EX', TTL]]);
-
         const opp = parse(seatOpp);
-        const os = parse(stOpp);
         const out = { now: n, startAt: t0, seed: m.seed, me: null, opp: null, end: null };
+
+        // The match already has its one official result: everybody gets exactly that.
+        const frozen = parse(endSaved);
+        if (frozen) { out.end = viewEnd(frozen, pid); return res.status(200).json(out); }
+
+        const prev = parse(stMe) || { log: [] };
+        const os = parse(stOpp);
+        // Elimination is judged on the state BEFORE this poll: coming back after the grace period doesn't undo it.
+        const before = decideEnd({ t0, len: t0 ? duelLength(duelSchedule(m.seed)) : 0, now: n, A: pid === 'A' ? prev : os, B: pid === 'A' ? os : prev });
+        const state = { log: prev.log, lastSeen: n, final: !!prev.final, left: !!prev.left, leftAt: prev.leftAt || 0 };
+        const iLost = !!before && before.loser === pid; // I was already eliminated: my late updates don't count
+        if (!iLost) {
+          if (b.action === 'leave') {
+            state.left = true; state.leftAt = n;
+            if (!t0) { const [q] = await pipe([['GET', QUEUE]]); if (q === code) await pipe([['DEL', QUEUE]]); } // stop waiting for a match
+          }
+          if (Array.isArray(b.log) && t0 && !state.final) {
+            const log = cleanLog(b.log);
+            const bad = logProblem(log, nowT);
+            if (bad) return res.status(400).json({ error: `Rejected: ${bad}.` });
+            if (log.length >= prev.log.length) state.log = log; // logs only grow; an older (delayed) copy never replaces a newer one
+          }
+          if (b.final && t0) state.final = true;
+          await pipe([['SET', k(code, `:s:${pid}`), JSON.stringify(state), 'EX', TTL]]);
+        }
+
         if (!opp) { out.waiting = true; return res.status(200).json(out); }
-        const seen = os?.lastSeen || 0;
-        const conn = !os ? (t0 && nowT > LOST_MS ? 'lost' : 'ok') : n - seen < WEAK_MS ? 'ok' : n - seen < LOST_MS ? 'weak' : 'lost';
-        if (!t0) { out.opp = { name: opp.name, conn }; return res.status(200).json(out); }
+        const c = connection(os, t0, n);
+        if (!t0) { out.opp = { name: opp.name, conn: c.conn }; return res.status(200).json(out); }
 
         const sched = duelSchedule(m.seed);
         const len = duelLength(sched);
-        const rMe = replayDuel(sched, state.log, nowT);
-        const rOpp = replayDuel(sched, os?.log || [], nowT);
-        out.me = pub(rMe);
-        out.opp = { name: opp.name, conn, left: !!os?.left, final: !!os?.final, ...pub(rOpp) };
+        const meNow = iLost ? prev : state;
+        out.me = pub(replayDuel(sched, meNow.log, nowT));
+        out.opp = { name: opp.name, conn: c.conn, graceLeftMs: c.graceLeftMs, left: !!os?.left, final: !!os?.final, ...pub(replayDuel(sched, os?.log || [], nowT)) };
 
-        const meDone = state.final || state.left || nowT > len + 15000;
-        const oppDone = os?.final || os?.left || conn === 'lost' || nowT > len + 30000;
-        if ((meDone && oppDone) || os?.left || state.left) {
-          const a = { ...pub(replayDuel(sched, state.log)), left: state.left };
-          const o = { ...pub(replayDuel(sched, os?.log || [])), left: !!os?.left };
-          const w = duelWinner(a, o);
-          out.end = {
-            winner: w === 'a' ? 'me' : w === 'b' ? 'opp' : 'draw',
-            reason: os?.left ? 'opponent-left' : state.left ? 'you-left' : conn === 'lost' && !os?.final ? 'opponent-lost' : 'finished',
-            me: a, opp: { name: opp.name, ...o },
-          };
+        const A = pid === 'A' ? meNow : os, B = pid === 'A' ? os : meNow;
+        const decision = before || decideEnd({ t0, len, now: n, A, B });
+        if (decision) {
+          const [seatA, seatB] = pid === 'A' ? [me, opp] : [opp, me];
+          const ra = pub(replayDuel(sched, A?.log || [])), rb = pub(replayDuel(sched, B?.log || []));
+          let winner;
+          if (decision.loser) winner = decision.loser === 'A' ? 'B' : 'A';
+          else { const w = duelWinner(ra, rb); winner = w === 'a' ? 'A' : w === 'b' ? 'B' : null; }
+          const result = { winner, loser: decision.loser, reason: decision.reason, at: n, A: { name: seatA.name, ...ra }, B: { name: seatB.name, ...rb } };
+          // Only the first decision is kept (NX): both players always see the same final result.
+          await pipe([['SET', k(code, ':end'), JSON.stringify(result), 'NX', 'EX', TTL]]);
+          const [saved] = await pipe([['GET', k(code, ':end')]]);
+          out.end = viewEnd(parse(saved) || result, pid);
         }
         return res.status(200).json(out);
       }

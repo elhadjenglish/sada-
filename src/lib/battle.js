@@ -146,3 +146,48 @@ export function clockSample(prev, sentAt, recvAt, serverNow) {
   if (!prev || rtt < prev.rtt) return { offset, rtt };
   return prev;
 }
+
+/* ------------------------------------------------- disconnection and the one final result */
+
+export const DISCONNECT_GRACE_MS = 15000; // a player who can't reach the server for this long is eliminated
+export const OK_MS = 4000;                // last contact more recent than this = connected
+export const FINAL_WAIT_MS = 30000;       // safety: a connected player that never says "final" is ended after this
+
+/** When a player's 15-second grace started counting: their last contact, but never before the match started. */
+const silentSince = (p, t0) => Math.max(p?.lastSeen || 0, t0);
+
+/** Connection state of a player as seen by the server: { conn: 'ok'|'lost', graceLeftMs }. */
+export function connection(p, t0, now) {
+  const since = t0 ? silentSince(p, t0) : (p?.lastSeen || now);
+  const gap = now - since;
+  if (gap < OK_MS) return { conn: 'ok', graceLeftMs: DISCONNECT_GRACE_MS };
+  return { conn: 'lost', graceLeftMs: Math.max(0, DISCONNECT_GRACE_MS - gap) };
+}
+
+/** True when a player has been out of contact longer than the grace period during the match (and hadn't finished). */
+export function eliminated(p, t0, now) {
+  if (!t0 || p?.final || p?.left) return false;
+  return now - silentSince(p, t0) > DISCONNECT_GRACE_MS;
+}
+
+/**
+ * Decides whether the match is over. A and B: { lastSeen, final, left } (B may be missing state = never polled).
+ * Returns null (still playing) or { loser: 'A'|'B'|null, reason: 'left'|'disconnected'|'finished' }.
+ * loser null with reason 'finished' = decided by the score.
+ */
+export function decideEnd({ t0, len, now, A, B }) {
+  if (!t0) return null;
+  if (A?.left || B?.left) {
+    if (A?.left && B?.left) return { loser: (A.leftAt || 0) <= (B.leftAt || 0) ? 'A' : 'B', reason: 'left' };
+    return { loser: A?.left ? 'A' : 'B', reason: 'left' };
+  }
+  const eA = eliminated(A, t0, now), eB = eliminated(B, t0, now);
+  if (eA || eB) {
+    if (eA && eB) return { loser: silentSince(A, t0) <= silentSince(B, t0) ? 'A' : 'B', reason: 'disconnected' };
+    return { loser: eA ? 'A' : 'B', reason: 'disconnected' };
+  }
+  const nowT = now - t0;
+  const done = (p) => !!p?.final || nowT > len + FINAL_WAIT_MS;
+  if (done(A) && done(B)) return { loser: null, reason: 'finished' };
+  return null;
+}

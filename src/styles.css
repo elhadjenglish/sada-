@@ -445,3 +445,5 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .duel-row.head b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .duel-row.head .me { color: #B8A6FF; } .duel-row.head .them { color: #FFD166; }
 .rush-intro, .rush-over { justify-content: safe center; }
+.duel-alert.lost { background: rgba(255,90,120,.16); color: #FFC2CE; }
+.duel-resume { margin: 4px 0; text-align: center; }

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   duelSchedule, duelLength, replayDuel, duelPoints, duelWinner, logProblem, cleanLog, roomCode, validCode, clockSample,
-  activeAt, DUEL_WORDS, GRACE_MS,
+  activeAt, DUEL_WORDS, GRACE_MS, decideEnd, connection,
 } from '../src/lib/battle.js';
 
 /* ---------------- shared match logic ---------------- */
@@ -84,6 +84,24 @@ test('room codes and clock sync', () => {
   assert.equal(clockSample(c, 3000, 3900, 9000).rtt, 100); // worse sample ignored
 });
 
+test('decideEnd: grace period, elimination, leaving, finishing', () => {
+  const t0 = 1_000_000, len = 80000;
+  const ok = (at) => ({ lastSeen: at });
+  assert.equal(decideEnd({ t0: null, len, now: t0, A: ok(0), B: ok(0) }), null);
+  assert.equal(decideEnd({ t0, len, now: t0 + 30000, A: ok(t0 + 29000), B: ok(t0 + 16000) }), null);           // B silent 14 s
+  assert.deepEqual(decideEnd({ t0, len, now: t0 + 30000, A: ok(t0 + 29000), B: ok(t0 + 14000) }), { loser: 'B', reason: 'disconnected' });
+  assert.deepEqual(decideEnd({ t0, len, now: t0 + 40000, A: ok(t0 + 10000), B: ok(t0 + 20000) }), { loser: 'A', reason: 'disconnected' }); // both: earliest loses
+  assert.deepEqual(decideEnd({ t0, len, now: t0 + 1000, A: { ...ok(t0), left: true }, B: ok(t0) }), { loser: 'A', reason: 'left' });
+  assert.equal(decideEnd({ t0, len, now: t0 + len + 1000, A: { ...ok(t0 + len), final: true }, B: ok(t0 + len + 500) }), null);
+  assert.deepEqual(decideEnd({ t0, len, now: t0 + len + 1000, A: { ...ok(t0 + len), final: true }, B: { ...ok(t0 + len + 900), final: true } }), { loser: null, reason: 'finished' });
+  // a finished player who then closes the app is not eliminated
+  assert.deepEqual(decideEnd({ t0, len, now: t0 + len + 60000, A: { ...ok(t0 + len), final: true }, B: { ...ok(t0 + len + 59000) } }), { loser: null, reason: 'finished' });
+  assert.equal(connection({ lastSeen: t0 + 5000 }, t0, t0 + 6000).conn, 'ok');
+  const c = connection({ lastSeen: t0 + 5000 }, t0, t0 + 15000);
+  assert.equal(c.conn, 'lost'); assert.equal(c.graceLeftMs, 5000);
+  assert.equal(connection({ lastSeen: t0 - 5000 }, t0, t0 + 2000).conn, 'ok'); // the grace counts from the start, not the lobby
+});
+
 /* ---------------- server: rooms over a fake Redis ---------------- */
 
 function fakeRedis() {
@@ -142,27 +160,46 @@ test('server: create, join, shared start, live scores, results', async () => {
   assert.equal(p.startAt, b.startAt); assert.equal(p.opp.name, 'Sam');
 });
 
-test('server: replays logs itself, rejects future times, ends with a winner; a leaver loses', async () => {
-  fakeRedis();
+// Fake clock: every call to Date.now() returns `clock.t`.
+const realNow = Date.now;
+const clock = { t: 0 };
+const useClock = () => { clock.t = realNow(); Date.now = () => clock.t; };
+const restoreClock = () => { Date.now = realNow; };
+const poll = (p, extra = {}) => call({ action: 'poll', code: p.code, pid: p.pid, token: p.token, ...extra });
+// Moves time forward in steps; `online` players poll at each step (sending their log so far).
+async function play(ms, players, step = 2000) {
+  for (let t = 0; t < ms; t += step) {
+    clock.t += step;
+    for (const p of players) await poll(p, p.log ? { log: p.log.filter((u) => u.t <= clock.t - p.startAt) } : {});
+  }
+}
+async function startMatch() {
+  fakeRedis(); useClock();
   const a = await call({ action: 'create', name: 'A' });
   const b = await call({ action: 'join', code: a.code, name: 'B' });
-  const s = duelSchedule(a.seed);
-  // pretend the match started long ago so the whole log is "in the past" for the server
-  const realNow = Date.now;
-  const shift = duelLength(s) + 2000 + (b.startAt - realNow());
-  Date.now = () => realNow() + shift;
+  a.startAt = b.startAt;
+  const sched = duelSchedule(a.seed);
+  clock.t = b.startAt; // countdown over
+  await poll(a); await poll(b);
+  return { a, b, sched, len: duelLength(sched) };
+}
+
+test('server: replays logs itself, rejects future times and tampering, one shared result', async () => {
+  const { a, b, sched, len } = await startMatch();
   try {
-    const future = await call({ action: 'poll', code: a.code, pid: 'A', token: a.token, log: [{ t: 10 * 60 * 1000, alts: ['x'] }] });
+    const future = await poll(a, { log: [{ t: 10 * 60 * 1000, alts: ['x'] }] });
     assert.equal(future.status, 400);
-    const logA = sayAll(s);
-    const fake = await call({ action: 'poll', code: a.code, pid: 'A', token: a.token, log: logA, score: 999999 });
+    a.log = sayAll(sched); b.log = sayAll(sched).slice(0, 10);
+    await play(len + 2000, [a, b]);
+    const fake = await poll(a, { log: a.log, score: 999999 });
     assert.equal(fake.me.perfect, DUEL_WORDS); assert.notEqual(fake.me.score, 999999);
-    await call({ action: 'poll', code: a.code, pid: 'A', token: a.token, log: logA, final: true });
-    const endB = await call({ action: 'poll', code: b.code, pid: 'B', token: b.token, log: sayAll(s).slice(0, 10), final: true });
-    assert.equal(endB.end.winner, 'opp');
-    const endA = await call({ action: 'poll', code: a.code, pid: 'A', token: a.token });
+    await poll(a, { log: a.log, final: true });
+    const endB = await poll(b, { log: b.log, final: true });
+    assert.equal(endB.end.winner, 'opp'); assert.equal(endB.end.reason, 'finished');
+    const endA = await poll(a);
     assert.equal(endA.end.winner, 'me'); assert.equal(endA.end.me.perfect, DUEL_WORDS); assert.equal(endA.end.opp.perfect, 10);
-  } finally { Date.now = realNow; }
+    assert.deepEqual(endA.end.me, endB.end.opp); assert.deepEqual(endA.end.opp, endB.end.me); // identical numbers on both phones
+  } finally { restoreClock(); }
 
   fakeRedis();
   const c = await call({ action: 'create', name: 'C' });
@@ -172,19 +209,58 @@ test('server: replays logs itself, rejects future times, ends with a winner; a l
   assert.equal(r.end.winner, 'me'); assert.equal(r.end.reason, 'opponent-left');
 });
 
-test('server: a log that arrives late (after a reconnect) is accepted; an older copy never replaces a newer one', async () => {
-  fakeRedis();
-  const a = await call({ action: 'create', name: 'A' });
-  const b = await call({ action: 'join', code: a.code, name: 'B' });
-  const s = duelSchedule(a.seed);
-  const realNow = Date.now;
-  Date.now = () => realNow() + (b.startAt - realNow()) + 40000;
+test('server: a disconnection shorter than 15 s is forgiven; its saved words arrive in order, counted once', async () => {
+  const { a, b, sched } = await startMatch();
   try {
-    const log = sayAll(s).filter((u) => u.t < 30000);
-    const r1 = await call({ action: 'poll', code: a.code, pid: 'A', token: a.token, log });
-    const r2 = await call({ action: 'poll', code: a.code, pid: 'A', token: a.token, log: log.slice(0, 2) });
-    assert.equal(r2.me.perfect, r1.me.perfect);
-  } finally { Date.now = realNow; }
+    a.log = sayAll(sched); b.log = sayAll(sched);
+    await play(20000, [a, b]);
+    // B goes offline for 12 s (keeps playing on the phone, its log keeps growing locally)
+    await play(12000, [a]);
+    const seen = await poll(a);
+    assert.equal(seen.opp.conn, 'lost'); assert.ok(seen.opp.graceLeftMs > 0 && seen.opp.graceLeftMs <= 4000);
+    assert.equal(seen.end, null);
+    const back = await poll(b, { log: b.log.filter((u) => u.t <= clock.t - b.startAt) });
+    assert.equal(back.end, null);
+    const again = await poll(b, { log: b.log.filter((u) => u.t <= clock.t - b.startAt) });
+    assert.equal(again.me.perfect, back.me.perfect); // resending the same log never counts words twice
+    const old = await poll(b, { log: b.log.slice(0, 1) });   // an older, delayed copy can't lower the score
+    assert.equal(old.me.perfect, back.me.perfect);
+    const a2 = await poll(a);
+    assert.equal(a2.opp.conn, 'ok'); assert.equal(a2.opp.perfect, back.me.perfect);
+  } finally { restoreClock(); }
+});
+
+test('server: more than 15 s without contact eliminates the player; the connected one wins and keeps playing until then', async () => {
+  const { a, b, sched } = await startMatch();
+  try {
+    a.log = sayAll(sched); b.log = sayAll(sched);
+    await play(20000, [a, b]);
+    await play(14000, [a]);
+    assert.equal((await poll(a)).end, null);            // still inside the grace period
+    clock.t += 2000;
+    const endA = await poll(a);
+    assert.equal(endA.end.winner, 'me'); assert.equal(endA.end.reason, 'opponent-disconnected');
+    // B comes back: it is told it was eliminated, with exactly the same numbers
+    const endB = await poll(b, { log: b.log, final: true });
+    assert.equal(endB.end.winner, 'opp'); assert.equal(endB.end.reason, 'you-disconnected');
+    assert.deepEqual(endB.end.me, endA.end.opp); assert.deepEqual(endB.end.opp, endA.end.me);
+    // nothing B sends now changes the official result
+    const later = await poll(a);
+    assert.deepEqual(later.end, endA.end);
+  } finally { restoreClock(); }
+});
+
+test('server: if the opponent never reconnects after the start, they are eliminated after 15 s', async () => {
+  fakeRedis(); useClock();
+  try {
+    const a = await call({ action: 'create', name: 'A' });
+    const b = await call({ action: 'join', code: a.code, name: 'B' });
+    clock.t = b.startAt + 10000;
+    assert.equal((await poll(a)).end, null);
+    clock.t = b.startAt + 16000;
+    const r = await poll(a);
+    assert.equal(r.end.reason, 'opponent-disconnected'); assert.equal(r.end.winner, 'me');
+  } finally { restoreClock(); }
 });
 
 test('server: quick match pairs two waiting players and skips abandoned rooms', async () => {

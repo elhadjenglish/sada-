@@ -4,7 +4,7 @@ import { speakOnce } from '../lib/speech.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
 import { battleApi } from '../lib/ai.js';
 import { Icon } from '../ui.jsx';
-import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS } from '../lib/battle.js';
+import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS } from '../lib/battle.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 
 const laneX = (lane) => 50 + (lane - 1) * 27;
@@ -27,13 +27,27 @@ function sfx(kind) {
   } catch {}
 }
 
-const CONN = { ok: 'Connected', weak: 'Weak connection', lost: 'Disconnected' };
 const REASON = {
   'opponent-left': 'Your opponent left the match.',
   'you-left': 'You left the match.',
-  'opponent-lost': 'Your opponent lost their connection. Their score is what reached the server.',
+  'opponent-disconnected': 'Your opponent was disconnected for more than 15 seconds.',
+  'you-disconnected': 'You were disconnected for more than 15 seconds.',
   finished: '',
 };
+
+/* The match in progress is kept on the phone, so closing the app or losing the connection never loses it. */
+const SAVE_KEY = 'sada-duel-v1';
+export function loadDuel(storage = typeof localStorage !== 'undefined' ? localStorage : null, now = Date.now()) {
+  try {
+    const d = JSON.parse(storage?.getItem(SAVE_KEY) || 'null');
+    if (!d || !d.code || !d.token) return null;
+    const until = d.startAt ? d.startAt + duelLength(duelSchedule(d.seed)) + 120000 : (d.savedAt || 0) + 10 * 60000;
+    return now < until ? d : null;
+  } catch { return null; }
+}
+export function saveDuel(d, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
+  try { if (d) storage?.setItem(SAVE_KEY, JSON.stringify({ ...d, savedAt: Date.now() })); else storage?.removeItem(SAVE_KEY); } catch {}
+}
 
 export default function Battle({ onClose }) {
   const s = useStore();
@@ -71,6 +85,10 @@ export default function Battle({ onClose }) {
   const restartT = useRef(null);
   const fails = useRef(0);
   const fxId = useRef(1);
+  const lastOk = useRef(Date.now());   // last successful contact with the server
+  const [cut, setCut] = useState(false); // offline longer than the grace period: playing is paused until the server answers
+  const cutRef = useRef(false);
+  const [saved, setSaved] = useState(() => loadDuel());
 
   const setP = (p) => { phaseRef.current = p; setPhase(p); };
   const mt = () => Date.now() + (clock.current?.offset || 0) - (sess.current?.startAt || Date.now());
@@ -89,13 +107,37 @@ export default function Battle({ onClose }) {
     return r;
   };
 
+  const persist = () => {
+    const ss = sess.current;
+    if (ss) saveDuel({ ...ss, log: log.current, opp: opp?.name || ss.opp || '' });
+  };
+  const setCutState = (v) => { cutRef.current = v; setCut(v); if (v) { voice.current?.stop(); listening.current = false; setMic('idle'); } };
+
   const startSession = (r) => {
-    sess.current = { code: r.code, pid: r.pid, token: r.token, seed: r.seed, startAt: r.startAt || null };
+    sess.current = { code: r.code, pid: r.pid, token: r.token, seed: r.seed, startAt: r.startAt || null, opp: r.opponent || '' };
+    lastOk.current = Date.now(); setCutState(false); setNet('ok');
     sched.current = duelSchedule(r.seed);
     log.current = []; rep.current = null; missedShown.current = new Set();
     setCode(r.code);
     if (r.opponent) setOpp({ name: r.opponent, conn: 'ok' });
+    saveDuel({ ...sess.current, log: [] });
     setP(r.startAt ? 'count' : 'waiting');
+  };
+
+  // Back into a match after the app was closed or reloaded.
+  const resume = () => {
+    const d = saved;
+    if (!d) return;
+    sess.current = { code: d.code, pid: d.pid, token: d.token, seed: d.seed, startAt: d.startAt || null, opp: d.opp || '' };
+    sched.current = duelSchedule(d.seed);
+    log.current = Array.isArray(d.log) ? d.log : [];
+    setCode(d.code); if (d.opp) setOpp({ name: d.opp, conn: 'ok' });
+    lastOk.current = Date.now(); setCutState(false); setNet('ok');
+    const t = mt();
+    rep.current = replayDuel(sched.current, log.current, t);
+    missedShown.current = new Set(sched.current.filter((w) => t > w.at + w.fallMs + GRACE_MS).map((w) => w.i));
+    setP(!d.startAt ? 'waiting' : t < 0 ? 'count' : t < duelLength(sched.current) ? 'play' : 'ending');
+    if (d.startAt && t >= 0 && t < duelLength(sched.current)) again(100);
   };
 
   const act = async (kind) => {
@@ -124,10 +166,11 @@ export default function Battle({ onClose }) {
       const p = phaseRef.current;
       try {
         const r = await call({ action: 'poll', code: c, pid, token, ...(p === 'play' || p === 'ending' ? { log: log.current } : {}), ...(p === 'ending' ? { final: true } : {}) });
-        fails.current = 0; setNet('ok');
-        if (r.opp) setOpp(r.opp);
-        if (r.startAt && !sess.current.startAt) { sess.current.startAt = r.startAt; setQuick(false); setP('count'); }
+        fails.current = 0; setNet('ok'); lastOk.current = Date.now();
+        if (r.opp) { setOpp(r.opp); if (sess.current && r.opp.name) sess.current.opp = r.opp.name; }
+        if (r.startAt && !sess.current.startAt) { sess.current.startAt = r.startAt; setQuick(false); persist(); setP('count'); }
         if (r.end) { finish(r.end); return; }
+        if (cutRef.current) { setCutState(false); if (phaseRef.current === 'play') again(100); } // back in time: keep playing
         if (phaseRef.current === 'waiting' && quick) {
           if (Date.now() - lastRequeue > 10000) { lastRequeue = Date.now(); call({ action: 'requeue', code: c }).catch(() => {}); }
           if (Date.now() - waitStart > 45000) setQuickSlow(true);
@@ -135,7 +178,7 @@ export default function Battle({ onClose }) {
       } catch (e) {
         if (/ended/i.test(e.message || '')) { setError('This match has ended.'); setP('lobby'); return; }
         fails.current += 1;
-        if (fails.current >= 2) setNet('reconnecting');
+        setNet('reconnecting');
       }
       if (!stop) timer = setTimeout(poll, phaseRef.current === 'waiting' ? 1000 : POLL_MS);
     };
@@ -145,19 +188,20 @@ export default function Battle({ onClose }) {
 
   /* ---------- voice ---------- */
   const listen = () => {
-    if (phaseRef.current !== 'play' || listening.current || !voice.current) return;
+    if (phaseRef.current !== 'play' || cutRef.current || listening.current || !voice.current) return;
     listening.current = true;
     voice.current.start();
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
 
   const onResult = (alts, conf) => {
-    if (phaseRef.current !== 'play' || !sched.current) return;
+    if (phaseRef.current !== 'play' || cutRef.current || !sched.current) return;
     let t = Math.round(mt());
     const prev = log.current[log.current.length - 1];
     if (prev && t - prev.t < MIN_GAP_MS) t = prev.t + MIN_GAP_MS;
     if (t < 0) return;
     log.current = [...log.current, { t, alts: (alts || []).slice(0, 5).map((a) => String(a).slice(0, 80)), conf: (conf || []).slice(0, 5) }];
+    persist();
     const before = rep.current?.events.length || 0;
     rep.current = replayDuel(sched.current, log.current, t);
     setCaption({ text: alts?.[0] || '', ok: rep.current.events.slice(before).some((e) => e.type === 'hit') });
@@ -209,6 +253,7 @@ export default function Battle({ onClose }) {
     const loop = () => {
       const t = mt();
       if (phaseRef.current === 'count' && t >= 0) { sfx('go'); setP('play'); again(0); }
+      if (phaseRef.current === 'play' && !cutRef.current && Date.now() - lastOk.current > DISCONNECT_GRACE_MS) setCutState(true);
       if (phaseRef.current === 'play' && sched.current) {
         for (const w of sched.current) {
           if (t > w.at + w.fallMs + GRACE_MS && !missedShown.current.has(w.i) && !rep.current?.cleared.has(w.i)) {
@@ -230,6 +275,7 @@ export default function Battle({ onClose }) {
 
   function finish(e) {
     clearTimeout(restartT.current); voice.current?.stop(); listening.current = false;
+    saveDuel(null); setSaved(null); setCutState(false);
     setEnd(e); setP('over');
     if (e.winner === 'me') sfx('win');
     const said = (e.me?.perfect || 0) + (e.me?.good || 0);
@@ -239,12 +285,12 @@ export default function Battle({ onClose }) {
   const leave = () => {
     const ss = sess.current;
     if (ss && !['over', 'lobby'].includes(phaseRef.current)) battleApi({ action: 'leave', code: ss.code, pid: ss.pid, token: ss.token }).catch(() => {});
-    sess.current = null;
+    sess.current = null; saveDuel(null);
     clearTimeout(restartT.current); voice.current?.stop();
     onClose();
   };
 
-  const backToLobby = () => { sess.current = null; setEnd(null); setOpp(null); setCode(''); setFx([]); setCaption(null); setP('lobby'); };
+  const backToLobby = () => { sess.current = null; saveDuel(null); setSaved(null); setEnd(null); setOpp(null); setCode(''); setFx([]); setCaption(null); setP('lobby'); };
 
   const share = async () => {
     const text = `Duel me in Sada Speaking Rush! Room code: ${code}`;
@@ -262,6 +308,14 @@ export default function Battle({ onClose }) {
         <button className="rush-x" onClick={leave} aria-label="Close"><Icon name="close" /></button>
         <p className="duel-vs" aria-hidden="true"><span className="me">YOU</span><b>VS</b><span className="them">?</span></p>
         <h1 className="rush-title">Duel</h1>
+        {saved && (
+          <div className="rush-card duel-resume" role="status">
+            <p className="h3">Your match is still on</p>
+            <p className="muted">{saved.opp ? `Against ${saved.opp}. ` : ''}Your words were saved on this phone.</p>
+            <button className="btn primary big rush-go" onClick={resume}>Return to the match</button>
+            <button className="btn ghost wide" onClick={() => { const d = saved; battleApi({ action: 'leave', code: d.code, pid: d.pid, token: d.token }).catch(() => {}); saveDuel(null); setSaved(null); }}>Leave it</button>
+          </div>
+        )}
         <p className="rush-sub">Same words, same time. Best pronunciation wins.</p>
         <ul className="rush-how">
           <li><b>30 words</b> fall for both of you at exactly the same moment.</li>
@@ -364,7 +418,7 @@ export default function Battle({ onClose }) {
         <div className={`duel-side them ${opp?.conn || 'ok'}`}>
           <span className="duel-name"><i className="duel-conn" aria-hidden="true" />{opp?.name || 'Opponent'}</span>
           <span className="duel-score">{opp?.score ?? 0}</span>
-          <span className="duel-state">{opp?.left ? 'Left' : opp?.conn && opp.conn !== 'ok' ? CONN[opp.conn] : opp?.combo >= 2 ? `combo ${opp.combo}` : ''}</span>
+          <span className="duel-state">{opp?.left ? 'Left' : opp?.conn === 'lost' ? `Disconnected · ${Math.ceil((opp.graceLeftMs ?? DISCONNECT_GRACE_MS) / 1000)}s` : opp?.combo >= 2 ? `combo ${opp.combo}` : ''}</span>
         </div>
       </header>
 
@@ -384,10 +438,22 @@ export default function Battle({ onClose }) {
         <div className="rush-ground" />
       </div>
 
-      {(net === 'reconnecting' || micTrouble) && (
-        <p className="duel-alert" role="status">
-          {net === 'reconnecting' ? 'Reconnecting… keep playing, your words are saved.' : 'The speech service isn’t answering. Words keep falling; this is not counted as wrong pronunciation.'}
+      {net === 'reconnecting' && phase === 'play' && !cut && (
+        <p className="duel-alert lost" role="status">
+          Disconnected · reconnecting… {Math.max(0, Math.ceil((DISCONNECT_GRACE_MS - (Date.now() - lastOk.current)) / 1000))}s left. Keep playing, your words are saved.
         </p>
+      )}
+      {micTrouble && !cut && net !== 'reconnecting' && (
+        <p className="duel-alert" role="status">The speech service isn’t answering. Words keep falling; this is not counted as wrong pronunciation.</p>
+      )}
+      {cut && (
+        <div className="rush-overlay">
+          <div className="rush-card">
+            <p className="h3">Disconnected</p>
+            <p className="muted">You were offline for more than 15 seconds, so the match counts you as disconnected. Waiting for the connection to get the official result…</p>
+            <button className="btn ghost wide" onClick={leave}>Leave</button>
+          </div>
+        </div>
       )}
       <footer className={`rush-mic ${mic}`}>
         <span className="rush-dot" />
