@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { logActivity } from '../lib/store.js';
 import { speakOnce } from '../lib/speech.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
@@ -8,8 +8,9 @@ import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import {
   WORLDS, STAGES, STAGE_SPEC, STAGE_COUNT, world, stageInfo, buildStage, newStage, tickStage, judgeStage, applyStage,
   stageResult, loadProgress, saveProgress, recordStage, isUnlocked, worldUnlocked, worldStars, worldComplete, currentStage,
-  stageRecord, practiseList,
+  stageRecord, practiseList, nextAfter,
 } from '../lib/worlds.js';
+import { initialNav, navReduce } from '../lib/worldsNav.js';
 
 // Node positions on the winding path (% from the left), one per stage.
 const PATH_X = [50, 74, 78, 58, 32, 22, 34, 58, 76, 50];
@@ -36,52 +37,203 @@ const stageTitle = (no) => `Stage ${no} · ${STAGE_NAME[stageInfo(no).type]}`;
 
 /* ============================================================ map */
 
-export default function Worlds({ onClose, onFreePlay, onDuel }) {
-  const [progress, setProgress] = useState(() => loadProgress());
-  const lastOpen = () => [...WORLDS].reverse().find((w) => worldUnlocked(progress, w.id))?.id || WORLDS[0].id;
-  const [worldId, setWorldId] = useState(lastOpen);
-  const [picked, setPicked] = useState(null);       // stage number shown in the card
-  const [run, setRun] = useState(null);             // { worldId, stageNo }
-  const mapRef = useRef(null);
-  const w = world(worldId);
+const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2); // easeInOutCubic
+const bez = (a, b, t) => { // the same curve the path draws between two nodes
+  const m = (a.y + b.y) / 2, u = 1 - t;
+  return {
+    x: u * u * u * a.x + 3 * u * u * t * a.x + 3 * u * t * t * b.x + t * t * t * b.x,
+    y: u * u * u * a.y + 3 * u * u * t * m + 3 * u * t * t * m + t * t * t * b.y,
+  };
+};
+const reducedMotion = () => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; } };
+
+// Decorative shapes for each world, drawn faintly along the sides of the path (static: no animation, no filters).
+const MOTIF = {
+  w1: (k) => <g key={k}><rect x="-14" y="-6" width="28" height="22" rx="3" /><path d="M-18 -6 L0 -20 L18 -6Z" /><rect x="-5" y="2" width="10" height="9" rx="1.5" className="lit" /></g>,
+  w2: (k) => <g key={k}><path d="M-14 -4 h28 l-3 18 a4 4 0 0 1 -4 3 h-14 a4 4 0 0 1 -4 -3z" /><path d="M14 0 a6 6 0 0 1 0 10" fill="none" strokeWidth="3" /><path d="M-6 -10 q3 -5 0 -10 M2 -10 q3 -5 0 -10" fill="none" strokeWidth="2" className="lit" /></g>,
+  w3: (k) => <g key={k}><path d="M0 14 C-22 0 -14 -16 0 -6 C14 -16 22 0 0 14Z" /><path d="M10 -20 h22 a5 5 0 0 1 5 5 v8 a5 5 0 0 1 -5 5 h-14 l-6 5 v-5 h-2 a5 5 0 0 1 -5 -5 v-8 a5 5 0 0 1 5 -5z" className="lit" /></g>,
+};
+
+function WorldMap({ worldId, progress, picked, trans, onTap, onTransitionDone, paused }) {
+  const scroller = useRef(null);
+  const pathBox = useRef(null);
+  const token = useRef(null);
+  const overlay = useRef(null);
+  const [W, setW] = useState(0);
+  const [landed, setLanded] = useState(null);
+  const H = STAGE_COUNT * ROW + 150;
+  const pts = STAGES.map((s, i) => ({ x: (PATH_X[i] / 100) * (W || 360), y: H - 70 - i * ROW })); // stage 1 at the bottom
   const current = currentStage(progress, worldId);
+  const anim = trans && trans.from.worldId === worldId && trans.to.worldId === worldId ? trans : null;
+  const lastDone = STAGES.reduce((n, s) => (stageRecord(progress, worldId, s.no).stars ? s.no : n), 0);
+  const tokenAt = anim ? anim.from.stageNo : current;
 
   useEffect(() => {
-    const el = mapRef.current?.querySelector(`[data-stage="${current}"]`);
-    try { el?.scrollIntoView({ block: 'center' }); } catch {}
-  }, [worldId, run]); // eslint-disable-line
+    const el = scroller.current; // the scroller stays mounted when the world changes (the path box is replaced)
+    if (!el) return undefined;
+    const measure = () => { const w = Math.min(440, el.clientWidth); if (w > 0) setW(w); };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
-  if (run) {
+  const centerOn = (stageNo) => {
+    const sc = scroller.current;
+    if (!sc) return 0;
+    const y = pts[stageNo - 1].y;
+    return Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, y - sc.clientHeight * 0.55));
+  };
+
+  // Without a transition: show the current stage.
+  useEffect(() => {
+    if (!W || trans) return;
+    const sc = scroller.current;
+    if (sc) sc.scrollTop = centerOn(picked || current);
+  }, [W, worldId]); // eslint-disable-line
+
+  // Next stage: the token travels along the path while the map follows it, the path fills in, then the card opens.
+  useEffect(() => {
+    if (!trans || !W) return undefined;
+    const sc = scroller.current;
+    const toI = trans.to.stageNo - 1;
+    let raf = 0, timer = 0, finished = false;
+    const done = () => {
+      if (finished) return;
+      finished = true;
+      setLanded(trans.to.stageNo);
+      timer = setTimeout(onTransitionDone, reducedMotion() ? 0 : 260);
+    };
+    if (reducedMotion() || !anim) { // other world, or reduced motion: position, then open the card
+      if (sc) sc.scrollTop = centerOn(trans.to.stageNo);
+      timer = setTimeout(done, reducedMotion() ? 0 : 350);
+      return () => { clearTimeout(timer); };
+    }
+    const a = pts[trans.from.stageNo - 1], b = pts[toI];
+    const s0 = centerOn(trans.from.stageNo), s1 = centerOn(trans.to.stageNo);
+    if (sc) sc.scrollTop = s0;
+    const len = overlay.current?.getTotalLength?.() || 0;
+    const t0 = performance.now(), D = 1150;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0 - 200) / D);
+      const e = ease(Math.max(0, k));
+      const q = bez(a, b, e);
+      if (token.current) token.current.style.transform = `translate3d(${q.x}px, ${q.y}px, 0)`;
+      if (overlay.current && len) overlay.current.style.strokeDashoffset = String(len * (1 - e));
+      if (sc) sc.scrollTop = s0 + (s1 - s0) * e;
+      if (k < 1) raf = requestAnimationFrame(step); else done();
+    };
+    raf = requestAnimationFrame(step);
+    return () => { cancelAnimationFrame(raf); clearTimeout(timer); };
+  }, [trans, W]); // eslint-disable-line
+
+  useEffect(() => { if (!landed) return undefined; const t = setTimeout(() => setLanded(null), 700); return () => clearTimeout(t); }, [landed]);
+
+  const seg = (a, b) => `C${a.x} ${(a.y + b.y) / 2} ${b.x} ${(a.y + b.y) / 2} ${b.x} ${b.y}`;
+  const chain = (from, to) => { let d = `M${pts[from].x} ${pts[from].y}`; for (let i = from + 1; i <= to; i++) d += ' ' + seg(pts[i - 1], pts[i]); return d; };
+  const full = chain(0, STAGE_COUNT - 1);
+  const staticWon = anim ? (anim.from.stageNo > 1 ? chain(0, anim.from.stageNo - 1) : null) : lastDone > 0 ? chain(0, Math.min(STAGE_COUNT - 1, lastDone)) : null;
+  const tp = pts[tokenAt - 1];
+  const Motif = MOTIF[worldId] || MOTIF.w1;
+  const deco = [0.08, 0.92].flatMap((side, si) => [0.12, 0.38, 0.62, 0.86].map((f, k) => ({ x: side * (W || 360), y: H * f + (si ? 40 : -20), r: (k % 2 ? 1 : -1) * 8, s: 0.9 + ((k + si) % 3) * 0.2, k: `${si}${k}` })));
+
+  return (
+    <div className={`wmap${paused ? ' paused' : ''}`} ref={scroller}>
+      <div className="wpath" ref={pathBox} style={{ height: H }} key={worldId}>
+        <div className="wglow g1" aria-hidden="true" /><div className="wglow g2" aria-hidden="true" /><div className="wglow g3" aria-hidden="true" />
+        {W > 0 && (
+          <svg className="wroad" width={W} height={H} viewBox={`0 0 ${W} ${H}`} aria-hidden="true">
+            <g className="wdeco">{deco.map((d) => <g key={d.k} transform={`translate(${d.x} ${d.y}) rotate(${d.r}) scale(${d.s})`}>{Motif(d.k)}</g>)}</g>
+            <path d={full} className="road-shadow" />
+            <path d={full} className="road-base" />
+            <path d={full} className="road-dots" />
+            {staticWon && <path d={staticWon} className="road-won" />}
+            {staticWon && <path d={staticWon} className="road-shine" />}
+            {anim && <path ref={overlay} d={`M${pts[anim.from.stageNo - 1].x} ${pts[anim.from.stageNo - 1].y} ${seg(pts[anim.from.stageNo - 1], pts[anim.to.stageNo - 1])}`}
+              className="road-won" style={{ strokeDasharray: 4000, strokeDashoffset: 4000 }} />}
+          </svg>
+        )}
+        {W > 0 && STAGES.map((s, i) => {
+          const rec = stageRecord(progress, worldId, s.no);
+          const open = isUnlocked(progress, worldId, s.no) && !(anim && s.no === anim.to.stageNo && !landed && !picked);
+          const isCur = !anim && s.no === current && !rec.stars && isUnlocked(progress, worldId, s.no);
+          const state = !open ? 'locked' : isCur ? 'current' : rec.stars ? 'done' : 'open';
+          const boss = s.no === STAGE_COUNT;
+          return (
+            <button key={s.no} data-stage={s.no}
+              className={`wnode ${state}${boss ? ' boss' : ''}${picked === s.no ? ' picked' : ''}${landed === s.no ? ' landed' : ''}`}
+              style={{ transform: `translate3d(${pts[i].x}px, ${pts[i].y}px, 0)` }} onClick={() => onTap(s.no)}
+              aria-label={`${stageTitle(s.no)}${open ? '' : ', locked'}${rec.stars ? `, ${rec.stars} stars` : ''}`}>
+              {boss && <span className="wcrown" aria-hidden="true"><Crown /></span>}
+              <span className="wdot">
+                {boss && open && <span className="wring" aria-hidden="true" />}
+                <span className="wface">{!open ? <Lock /> : boss ? 'B' : s.no}</span>
+              </span>
+              {rec.stars > 0 ? <span className="wstarpill"><Stars n={rec.stars} /></span> : <span className="wlabel">{STAGE_NAME[s.type]}</span>}
+              {state === 'current' && <span className="wsparks" aria-hidden="true"><i /><i /><i /></span>}
+            </button>
+          );
+        })}
+        {W > 0 && tp && (
+          <div className={`wtoken${anim ? ' moving' : ''}`} ref={token} aria-hidden="true"
+            style={anim ? { transform: `translate3d(${pts[anim.from.stageNo - 1].x}px, ${pts[anim.from.stageNo - 1].y}px, 0)` } : { transform: `translate3d(${tp.x}px, ${tp.y}px, 0)` }}>
+            <span className="wtoken-in">S</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function Worlds({ onClose, onFreePlay, onDuel }) {
+  const [progress, setProgress] = useState(() => loadProgress());
+  const progressRef = useRef(progress);
+  const [nav, dispatch] = useReducer(navReduce, null, () =>
+    initialNav([...WORLDS].reverse().find((w) => worldUnlocked(progress, w.id))?.id || WORLDS[0].id));
+  const [paused, setPaused] = useState(false);
+  const worldId = nav.worldId;
+  const w = world(worldId);
+
+  useEffect(() => {
+    const vis = () => setPaused(document.hidden);
+    document.addEventListener('visibilitychange', vis);
+    return () => document.removeEventListener('visibilitychange', vis);
+  }, []);
+
+  if (nav.mode === 'playing' && nav.run) {
     return (
-      <StageRun worldId={run.worldId} stageNo={run.stageNo} progress={progress}
-        onDone={(p) => { setProgress(p); saveProgress(p); }}
-        onExit={(next) => { setRun(next || null); setPicked(null); if (next) setWorldId(next.worldId); }} />
+      <StageRun key={nav.run.attempt} worldId={nav.run.worldId} stageNo={nav.run.stageNo} progress={progress}
+        onDone={(p) => { progressRef.current = p; setProgress(p); saveProgress(p); }}
+        onRetry={() => dispatch({ type: 'RETRY' })}
+        onNext={() => dispatch({ type: 'NEXT', progress: progressRef.current })}
+        onMap={() => dispatch({ type: 'TO_MAP' })} />
     );
   }
 
-  const H = STAGE_COUNT * ROW + 40;
-  const pts = STAGES.map((s, i) => ({ x: PATH_X[i], y: H - 70 - i * ROW })); // stage 1 at the bottom, the Boss on top
-  const seg = (a, b) => `M${a.x} ${a.y} C${a.x} ${(a.y + b.y) / 2} ${b.x} ${(a.y + b.y) / 2} ${b.x} ${b.y}`;
   const stars = worldStars(progress, worldId);
   const done = worldComplete(progress, worldId);
+  const picked = nav.mode === 'card' ? nav.picked : null;
   const info = picked ? stageInfo(picked) : null;
   const pickedRec = picked ? stageRecord(progress, worldId, picked) : null;
   const pickedOpen = picked ? isUnlocked(progress, worldId, picked) : false;
+  const busy = nav.mode === 'transition';
 
   return (
-    <div className="rush worlds" data-world={worldId} role="dialog" aria-label="Speaking Rush worlds">
+    <div className={`rush worlds${paused ? ' paused' : ''}`} data-world={worldId} role="dialog" aria-label="Speaking Rush worlds">
       <header className="wtop">
         <button className="rush-pause" onClick={onClose} aria-label="Close"><Icon name="close" size={20} /></button>
         <span className="wtitle">Speaking Rush</span>
-        <button className="wmode" onClick={onFreePlay}>Free play</button>
-        <button className="wmode" onClick={onDuel}>Duel</button>
+        <button className="wmode" onClick={onFreePlay} disabled={busy}>Free play</button>
+        <button className="wmode" onClick={onDuel} disabled={busy}>Duel</button>
       </header>
 
       <nav className="wtabs" aria-label="Worlds">
         {WORLDS.map((x) => {
           const open = worldUnlocked(progress, x.id);
           return (
-            <button key={x.id} className={`wtab ${x.id === worldId ? 'on' : ''} ${open ? '' : 'locked'}`} onClick={() => { setWorldId(x.id); setPicked(null); }}
+            <button key={x.id} data-w={x.id} className={`wtab ${x.id === worldId ? 'on' : ''} ${open ? '' : 'locked'}`} disabled={busy}
+              onClick={() => dispatch({ type: 'SWITCH_WORLD', worldId: x.id })}
               aria-pressed={x.id === worldId} aria-label={`World ${x.no}: ${x.name}${open ? '' : ' (locked)'}`}>
               <b>{open ? x.no : <Lock />}</b>
               <span>{x.name}</span>
@@ -91,53 +243,34 @@ export default function Worlds({ onClose, onFreePlay, onDuel }) {
         })}
       </nav>
 
-      <section className="wbanner">
-        <div>
+      <section className="wbanner" key={`b${worldId}`}>
+        <div className="wbanner-l">
           <p className="wname">{w.name}</p>
-          <p className="wsound">Sound focus: <b>{w.sound.replace('/', ' / ')}</b>{done ? <span className="wdone">World complete</span> : null}</p>
+          <p className="wsound"><span className="wchip-s">Sound · {w.sound.replace('/', ' / ')}</span>{done ? <span className="wdone">Complete</span> : null}</p>
         </div>
         <div className="wprog" aria-label={`${stars} of ${STAGE_COUNT * 3} stars`}>
+          <span className="wprog-n"><Stars n={1} size={16} /> {stars}<small>/{STAGE_COUNT * 3}</small></span>
           <div className="wbar"><i style={{ width: `${(stars / (STAGE_COUNT * 3)) * 100}%` }} /></div>
-          <span>{stars}/{STAGE_COUNT * 3} ★</span>
         </div>
       </section>
 
-      <div className="wmap" ref={mapRef}>
-        {!worldUnlocked(progress, worldId) && (
-          <p className="wgate">Pass the Boss of {WORLDS[WORLDS.findIndex((x) => x.id === worldId) - 1]?.name} to open this world.</p>
-        )}
-        <div className="wpath" style={{ height: H }}>
-          <svg viewBox={`0 0 100 ${H}`} preserveAspectRatio="none" aria-hidden="true">
-            {pts.slice(1).map((b, i) => (
-              <path key={i} d={seg(pts[i], b)} className={stageRecord(progress, worldId, i + 1).stars ? 'won' : ''} vectorEffect="non-scaling-stroke" />
-            ))}
-          </svg>
-          {STAGES.map((s, i) => {
-            const rec = stageRecord(progress, worldId, s.no);
-            const open = isUnlocked(progress, worldId, s.no);
-            const state = !open ? 'locked' : s.no === current && !rec.stars ? 'current' : rec.stars ? 'done' : 'open';
-            return (
-              <button key={s.no} data-stage={s.no} className={`wnode ${state}${s.no === STAGE_COUNT ? ' boss' : ''}${picked === s.no ? ' picked' : ''}`}
-                style={{ left: `${pts[i].x}%`, top: pts[i].y }} onClick={() => setPicked(s.no)}
-                aria-label={`${stageTitle(s.no)}${open ? '' : ', locked'}${rec.stars ? `, ${rec.stars} stars` : ''}`}>
-                <span className="wdot">{!open ? <Lock /> : s.no === STAGE_COUNT ? <Crown /> : s.no}</span>
-                {rec.stars > 0 && <Stars n={rec.stars} />}
-                <span className="wlabel">{STAGE_NAME[s.type]}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      {!worldUnlocked(progress, worldId) && (
+        <p className="wgate">Pass the Boss of {WORLDS[WORLDS.findIndex((x) => x.id === worldId) - 1]?.name} to open this world.</p>
+      )}
+      <WorldMap worldId={worldId} progress={progress} picked={picked} trans={nav.trans} paused={paused}
+        onTap={(no) => dispatch({ type: 'TAP_NODE', stageNo: no })}
+        onTransitionDone={() => dispatch({ type: 'TRANSITION_DONE' })} />
 
       {info && (
         <div className="wsheet" role="dialog" aria-label={stageTitle(picked)}>
-          <button className="wsheet-x" onClick={() => setPicked(null)} aria-label="Close"><Icon name="close" size={18} /></button>
+          <button className="wsheet-x" onClick={() => dispatch({ type: 'CLOSE_CARD' })} aria-label="Close"><Icon name="close" size={18} /></button>
+          <p className="wsheet-k">{w.name}</p>
           <p className="wsheet-t">{stageTitle(picked)}</p>
           <p className="wsheet-d">{info.what}</p>
           <p className="wsheet-m">{info.falls} {picked === 7 ? 'phrases' : 'words'} · {STAGE_SPEC[picked].arabic === 'none' ? 'no Arabic hints' : STAGE_SPEC[picked].arabic === 'only' ? 'Arabic meaning only' : 'Arabic meaning shown'}</p>
           {pickedRec.plays > 0 && <p className="wsheet-b"><Stars n={pickedRec.stars} size={18} /> Best {pickedRec.best} · {Math.round(pickedRec.acc * 100)}%</p>}
           {pickedOpen ? (
-            <button className="btn primary big rush-go" onClick={() => setRun({ worldId, stageNo: picked })}>{pickedRec.plays ? 'Play again' : 'Play'}</button>
+            <button className="btn primary big rush-go" onClick={() => dispatch({ type: 'START', progress })}>{pickedRec.plays ? 'Play again' : 'Start'}</button>
           ) : (
             <p className="wsheet-lock"><Lock /> {picked === 1 ? 'Pass the previous world’s Boss to open this world.' : `Get at least 1 star in stage ${picked - 1} to open this stage.`}</p>
           )}
@@ -175,7 +308,19 @@ const PAUSE_TEXT = {
 };
 const laneX = (lane) => 50 + (lane - 1) * 27;
 
-function StageRun({ worldId, stageNo, progress, onDone, onExit }) {
+function ResultStars({ n }) {
+  return (
+    <div className="wresult-stars" aria-label={`${n} of 3 stars`}>
+      {[0, 1, 2].map((i) => (
+        <span key={i} className={`wbig ${i < n ? 'on' : ''}`} style={{ animationDelay: `${0.3 + i * 0.38}s` }}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8l2.8 5.9 6.4.8-4.7 4.4 1.2 6.4L12 17.2l-5.7 3.1 1.2-6.4L2.8 9.5l6.4-.8z" /></svg>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }) {
   const w = world(worldId);
   const info = stageInfo(stageNo);
   const spec = STAGE_SPEC[stageNo];
@@ -247,9 +392,11 @@ function StageRun({ worldId, stageNo, progress, onDone, onExit }) {
   };
 
   /* voice loop: same rules as Free Play; engine problems pause the stage and never cost anything */
+  const session = useRef(0); // one listening session = at most one answer
   const listen = () => {
     if (phaseRef.current !== 'play' || listening.current || !voice.current) return;
     listening.current = true;
+    session.current += 1;
     voice.current.start();
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
@@ -271,7 +418,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onExit }) {
         if (g && phaseRef.current === 'play') {
           const r = judgeStage(g, e.alts || [], e.conf || []);
           setCaption({ text: r.heard, live: false, ok: r.outcome === 'hit' });
-          handle(applyStage(g, r));
+          handle(applyStage(g, r, session.current)); // a second callback for the same session is ignored
         }
         again(60);
         break;
@@ -332,14 +479,16 @@ function StageRun({ worldId, stageNo, progress, onDone, onExit }) {
     const { progress: p, result: res } = recordStage(progress, g);
     onDone(p);
     if (res.perfect + res.close > 0) logActivity('spoken', res.perfect + res.close);
-    const nextNo = stageNo < STAGE_COUNT ? { worldId, stageNo: stageNo + 1 } : WORLDS[w.no] ? { worldId: WORLDS[w.no].id, stageNo: 1 } : null;
-    setResult({ ...res, practise: practiseList(g), next: nextNo && isUnlocked(p, nextNo.worldId, nextNo.stageNo) ? nextNo : null, worldDone: stageNo === STAGE_COUNT && res.stars > 0 });
-    if (res.stars) sfx('star');
+    setResult({ ...res, practise: practiseList(g), next: nextAfter(p, worldId, stageNo), worldDone: stageNo === STAGE_COUNT && res.stars > 0 });
+    for (let k = 0; k < res.stars; k++) setTimeout(() => sfx('star'), 350 + k * 380);
     setMic('idle');
     setP('result');
   }
 
-  const exit = (next) => { clearTimeout(restartT.current); voice.current?.stop(); onExit(next); };
+  // One button press = one action: later taps (and taps on other buttons) are ignored once one has been taken.
+  const leaving = useRef(false);
+  const leave = (fn) => { if (leaving.current) return; leaving.current = true; clearTimeout(restartT.current); voice.current?.stop(); listening.current = false; phaseRef.current = 'left'; fn(); };
+  const exit = () => leave(onMap);
 
   /* ---------- intro ---------- */
   if (phase === 'intro') {
@@ -375,7 +524,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onExit }) {
       <div className="rush rush-over worlds" data-world={worldId} role="dialog" aria-label="Stage result">
         <button className="rush-x" onClick={() => exit()} aria-label="Back to the map"><Icon name="close" /></button>
         <p className="wkicker">{w.name} · {stageTitle(stageNo)}</p>
-        {r.finished ? <div className="wresult-stars"><Stars n={r.stars} size={46} /></div> : <p className="duel-result opp">Out of lives</p>}
+        {r.finished ? <ResultStars n={r.stars} /> : <p className="duel-result opp">Out of lives</p>}
         {r.worldDone && <p className="rush-newbest">{w.name} complete!</p>}
         {r.finished && r.stars === 0 && <p className="rush-sub">At least 60% accuracy earns the first star.</p>}
         <div className="rush-stats">
@@ -398,8 +547,8 @@ function StageRun({ worldId, stageNo, progress, onDone, onExit }) {
             ))}
           </section>
         )}
-        {r.next && <button className="btn primary big rush-go" onClick={() => exit(r.next)}>{r.next.stageNo === 1 ? `Next world: ${world(r.next.worldId).name}` : 'Next stage'}</button>}
-        <button className={`btn big wide ${r.next ? 'duel-alt' : 'primary rush-go'}`} onClick={() => exit({ worldId, stageNo })}>Try again</button>
+        {r.next && <button className="btn primary big rush-go" onClick={() => leave(onNext)}>{r.next.stageNo === 1 ? `Next world: ${world(r.next.worldId).name}` : 'Next stage'}</button>}
+        <button className={`btn big wide ${r.next ? 'duel-alt' : 'primary rush-go'}`} onClick={() => leave(onRetry)}>Try again</button>
         <button className="btn ghost wide" onClick={() => exit()}>Back to the map</button>
       </div>
     );

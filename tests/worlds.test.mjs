@@ -292,3 +292,148 @@ test('stage timing makes sense: Speed and Boss fall faster than Learn; phrases g
   assert.ok(STAGE_SPEC[7].fallMs >= Math.max(...Object.values(STAGE_SPEC).map((s) => s.fallMs)));
   assert.ok(STAGE_SPEC[3].tips && STAGE_SPEC[5].tips && !STAGE_SPEC[1].tips && !STAGE_SPEC[2].tips && !STAGE_SPEC[4].tips);
 });
+
+/* ---------------- progressive wrong-answer penalties ---------------- */
+import { wrongPenalty, nextAfter } from '../src/lib/worlds.js';
+import { initialNav, navReduce } from '../src/lib/worldsNav.js';
+
+const onScreen = (worldId, stageNo, n = 1) => {
+  const g = newStage(worldId, stageNo, buildStage(worldId, stageNo).slice(0, n));
+  play(g, 1300);
+  return g;
+};
+const wrong = (g, id) => applyStage(g, { outcome: 'wrong', hits: [], heard: 'banana' }, id);
+
+test('penalties per word: -30, then -15, then -5 each; the score may go below zero', () => {
+  assert.deepEqual([1, 2, 3, 4, 9].map(wrongPenalty), [30, 15, 5, 5, 5]);
+  const g = onScreen('w1', 1);
+  g.score = 10;
+  const seq = [];
+  for (let i = 0; i < 3; i++) { wrong(g); seq.push(g.score); }
+  assert.deepEqual(seq, [-20, -35, -40]);
+  wrong(g); assert.equal(g.score, -45);
+  assert.equal(g.stats.wrong, 4);
+  const g0 = onScreen('w1', 1);
+  wrong(g0); assert.equal(g0.score, -30, 'applies even at zero');
+});
+
+test('a different word starts again at -30; points earned afterwards lift a negative score', () => {
+  const g = newStage('w1', 1, buildStage('w1', 1).slice(0, 2));
+  play(g, 1300);
+  wrong(g); wrong(g);                                     // first word: -30, -15
+  assert.equal(g.score, -45);
+  const first = g.words[0];
+  applyStage(g, judgeStage(g, [first.word], [0.9]));      // say it right
+  const afterHit = g.score;
+  assert.ok(afterHit > -45);
+  play(g, 4000);                                          // the second word appears
+  assert.ok(g.words.length >= 1);
+  wrong(g);
+  assert.equal(g.score, afterHit - 30, 'new word, new sequence');
+});
+
+test('a retry is a fresh game: counters, score, lives and combo start again', () => {
+  const g = onScreen('w1', 1);
+  wrong(g); wrong(g);
+  const again = newStage('w1', 1, buildStage('w1', 1, { plays: 1 }));
+  assert.deepEqual(again.wrongCount, {}); assert.equal(again.score, 0); assert.equal(again.lives, LIVES); assert.equal(again.combo, 0);
+  play(again, 1300);
+  wrong(again); assert.equal(again.score, -30);
+});
+
+test('technical problems and noise never cost points or count as wrong', () => {
+  const g = onScreen('w2', 1);
+  applyStage(g, judgeStage(g, [], []));
+  applyStage(g, judgeStage(g, ['uh'], [0.1]));
+  applyStage(g, { outcome: 'unclear', hits: [], heard: '' });
+  assert.equal(g.score, 0); assert.equal(g.stats.wrong, 0); assert.deepEqual(g.wrongCount, {});
+  const empty = newStage('w2', 1, []);                    // nothing on screen: nothing to answer
+  wrong(empty); assert.equal(empty.score, 0); assert.equal(empty.stats.wrong, 0);
+});
+
+test('the same recogniser answer delivered twice is applied once', () => {
+  const g = onScreen('w1', 1);
+  wrong(g, 7); wrong(g, 7);
+  assert.equal(g.score, -30); assert.equal(g.stats.wrong, 1);
+  wrong(g, 8);
+  assert.equal(g.score, -45);
+  const h = onScreen('w1', 2);
+  const w = h.words[0];
+  const r = judgeStage(h, [w.word], [0.9]);
+  applyStage(h, r, 1); applyStage(h, r, 1);
+  assert.equal(h.stats.perfect, 1);
+});
+
+test('a twin mix-up counts against the word that was aimed at', () => {
+  const g = newStage('w1', 5, buildStage('w1', 5).filter((i) => i.say === 'pin'));
+  play(g, 1300);
+  applyStage(g, judgeStage(g, ['bin'], [0.9]));
+  applyStage(g, judgeStage(g, ['bin'], [0.9]));
+  assert.equal(g.score, -45); assert.equal(g.wrongCount['w1:pin'], 2);
+});
+
+test('stars come from accuracy, never from the score', () => {
+  const rich = stageResult({ ...fake({ perfect: 5, lost: 5 }), score: 999999 });
+  const poor = stageResult({ ...fake({ perfect: 9, lost: 1 }), score: -500 });
+  assert.equal(rich.stars, 0); assert.equal(poor.stars, 3);
+});
+
+/* ---------------- navigation ---------------- */
+
+const opened = (upTo) => { let p = emptyProgress(); for (let s = 1; s <= upTo; s++) p = finish(p, 'w1', s, 2); return p; };
+
+test('nextAfter: next stage, next world after the Boss, never a locked stage', () => {
+  let p = opened(3);
+  assert.deepEqual(nextAfter(p, 'w1', 3), { worldId: 'w1', stageNo: 4 });
+  assert.equal(nextAfter(p, 'w1', 4), null, 'stage 5 is still locked');
+  p = opened(10);
+  assert.deepEqual(nextAfter(p, 'w1', 10), { worldId: 'w2', stageNo: 1 });
+  assert.equal(nextAfter(emptyProgress(), 'w3', 10), null);
+});
+
+test('Next stage: back to the map, transition, then the card of the next stage; the game starts only on Start', () => {
+  const p = opened(1);
+  let s = initialNav('w1');
+  s = navReduce(s, { type: 'TAP_NODE', stageNo: 1 });
+  s = navReduce(s, { type: 'START', progress: emptyProgress() });
+  assert.equal(s.mode, 'playing'); assert.deepEqual(s.run, { worldId: 'w1', stageNo: 1, attempt: 1 });
+  s = navReduce(s, { type: 'NEXT', progress: p });
+  assert.equal(s.mode, 'transition'); assert.equal(s.run, null); assert.equal(s.picked, null);
+  assert.deepEqual(s.trans, { from: { worldId: 'w1', stageNo: 1 }, to: { worldId: 'w1', stageNo: 2 } });
+  const tapDuring = navReduce(s, { type: 'TAP_NODE', stageNo: 1 });
+  assert.equal(tapDuring, s, 'taps are ignored while the map moves');
+  assert.equal(navReduce(s, { type: 'START', progress: p }), s, 'no game before the card');
+  assert.equal(navReduce(s, { type: 'NEXT', progress: p }), s, 'a second Next does nothing');
+  s = navReduce(s, { type: 'TRANSITION_DONE' });
+  assert.equal(s.mode, 'card'); assert.equal(s.picked, 2);
+  assert.equal(navReduce(s, { type: 'TRANSITION_DONE' }), s);
+  s = navReduce(s, { type: 'START', progress: p });
+  assert.deepEqual(s.run, { worldId: 'w1', stageNo: 2, attempt: 2 });
+  assert.equal(navReduce(s, { type: 'START', progress: p }), s, 'a double tap on Start cannot start two games');
+});
+
+test('Next after the Boss moves to the next world; with nothing open it just returns to the map', () => {
+  const p = opened(10);
+  let s = { ...initialNav('w1'), mode: 'playing', run: { worldId: 'w1', stageNo: 10, attempt: 3 }, attempts: 3 };
+  const n = navReduce(s, { type: 'NEXT', progress: p });
+  assert.equal(n.worldId, 'w2'); assert.deepEqual(n.trans.to, { worldId: 'w2', stageNo: 1 });
+  s = { ...initialNav('w1'), mode: 'playing', run: { worldId: 'w1', stageNo: 4, attempt: 1 }, attempts: 1 };
+  const m = navReduce(s, { type: 'NEXT', progress: opened(3) });
+  assert.equal(m.mode, 'map'); assert.equal(m.trans, null);
+});
+
+test('Try again restarts the same stage as a new attempt and keeps saved progress; locked stages never start', () => {
+  const p = opened(4);
+  for (const stageNo of [1, 2, 3, 4, 5]) {
+    let s = navReduce({ ...initialNav('w1'), attempts: 5 }, { type: 'TAP_NODE', stageNo });
+    s = navReduce(s, { type: 'START', progress: p });
+    const r = navReduce(s, { type: 'RETRY' });
+    assert.equal(r.mode, 'playing'); assert.equal(r.run.stageNo, stageNo); assert.notEqual(r.run.attempt, s.run.attempt);
+  }
+  assert.equal(stageRecord(p, 'w1', 1).stars, 2, 'progress untouched');
+  let s = navReduce(initialNav('w1'), { type: 'TAP_NODE', stageNo: 6 });
+  assert.equal(s.mode, 'card');
+  assert.equal(navReduce(s, { type: 'START', progress: p }).mode, 'card', 'locked stage 6 cannot start');
+  s = navReduce({ ...s, mode: 'playing', run: { worldId: 'w1', stageNo: 3, attempt: 9 } }, { type: 'TO_MAP' });
+  assert.equal(s.mode, 'map'); assert.equal(s.run, null);
+});

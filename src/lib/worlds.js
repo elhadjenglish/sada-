@@ -123,6 +123,8 @@ export function newStage(worldId, stageNo, items, { lanes = 3 } = {}) {
     stats: { perfect: 0, close: 0, wrong: 0, lost: 0, unclear: 0 },
     results: {}, // item key -> 'perfect' | 'close' | 'lost'  (+ twinWrong flag)
     twinWrong: {},
+    wrongCount: {},  // item key -> wrong attempts on that word in THIS attempt (a retry starts a new game, so they reset)
+    seen: new Set(), // utterance ids already applied (a recogniser callback that fires twice counts once)
   };
 }
 
@@ -193,15 +195,34 @@ export function judgeStage(g, alts, conf = []) {
   return r;
 }
 
-/** Applies a judged utterance (same points as Speaking Rush: 100 / 60, combo, earlier = more, gold x2). */
-export function applyStage(g, r) {
+/** Penalty for the nth wrong attempt on the same word: -30, then -15, then -5 each. */
+export const wrongPenalty = (n) => (n <= 1 ? 30 : n === 2 ? 15 : 5);
+
+/**
+ * Applies a judged utterance (same points as Speaking Rush: 100 / 60, combo, earlier = more, gold x2).
+ * utteranceId (optional): the same id is applied only once.
+ * A wrong answer counts against the word it was aimed at: the twin it was mistaken for, otherwise the word closest
+ * to the ground. With no word on screen there is nothing to answer, so nothing is counted. The score may go negative.
+ */
+export function applyStage(g, r, utteranceId) {
   const ev = [];
   if (g.over || g.done) return ev;
+  if (utteranceId != null) {
+    if (g.seen.has(utteranceId)) return ev;
+    g.seen.add(utteranceId);
+  }
   if (r.outcome === 'unclear') { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: r.heard }); return ev; }
   if (r.outcome === 'wrong') {
-    g.combo = 0; g.stats.wrong += 1; g.score = Math.max(0, g.score - 30);
-    if (r.twinOf) { const t = g.words.find((w) => w.id === r.twinOf); if (t) g.twinWrong[t.item.key] = true; }
-    ev.push({ type: 'wrong', heard: r.heard, penalty: 30, twin: !!r.twinOf });
+    const targets = targetsOf(g);
+    const aimed = (r.twinOf && targets.find((w) => w.id === r.twinOf)) || [...targets].sort((a, b) => b.y - a.y)[0];
+    if (!aimed) { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: r.heard }); return ev; }
+    const key = aimed.item.key;
+    const n = (g.wrongCount[key] || 0) + 1;
+    g.wrongCount[key] = n;
+    const penalty = wrongPenalty(n);
+    g.combo = 0; g.stats.wrong += 1; g.score -= penalty; // no floor: the score can go below zero
+    if (r.twinOf) g.twinWrong[key] = true;
+    ev.push({ type: 'wrong', heard: r.heard, penalty, twin: !!r.twinOf, word: aimed, attempt: n });
     return ev;
   }
   for (const h of r.hits) {
@@ -334,4 +355,11 @@ export function practiseList(g) {
     .map(([key, out]) => ({ key, out: g.twinWrong[key] ? 'twin' : out }));
   const w = world(g.worldId);
   return items.map(({ key, out }) => ({ ...w.items.find((i) => i.key === key), out }));
+}
+
+/** The stage after this one, if it is open now: the next stage, or stage 1 of the next world after a Boss. Else null. */
+export function nextAfter(p, worldId, stageNo) {
+  const wi = WORLDS.findIndex((w) => w.id === worldId);
+  const next = stageNo < STAGE_COUNT ? { worldId, stageNo: stageNo + 1 } : WORLDS[wi + 1] ? { worldId: WORLDS[wi + 1].id, stageNo: 1 } : null;
+  return next && isUnlocked(p, next.worldId, next.stageNo) ? next : null;
 }

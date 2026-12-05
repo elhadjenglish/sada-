@@ -29,3 +29,17 @@ content whose counts don't match the Levels sheet or whose twins aren't real pai
 Saved on the phone under `sada-rush-worlds-v1` (separate from Free Play `sada-rush-v1` and from saved words).
 Unreadable data is copied to `sada-rush-worlds-v1-unreadable` before it is replaced; unknown or invalid parts are dropped.
 Unlocks are worked out from the stars, never stored, so they can't get out of step.
+
+## Wrong answers (Worlds only)
+- Penalty per word, per attempt of a stage: first wrong −30, second −15, then −5 each. A retry starts fresh.
+- The wrong answer counts against the word it was aimed at: the twin it was mistaken for, otherwise the word nearest
+  the ground. With no word on screen nothing is counted.
+- The score can go below zero; it is never clamped. Stars come only from accuracy, never from the score.
+- One listening session gives at most one answer: a recogniser callback that fires twice is applied once.
+- Free Play and Duel keep their own scoring (−30, not below zero).
+
+## Navigation
+`src/lib/worldsNav.js` is the screen's state machine: map → card → playing → (Try again | map | Next).
+Next: back to the map, the token travels along the path to the next open stage while the map scrolls with it,
+the path fills in, the node unlocks, then its card opens. The game starts only on Start. Taps are ignored during
+the transition; with reduced motion the map jumps and the card opens at once.
