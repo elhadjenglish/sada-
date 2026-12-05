@@ -6,8 +6,7 @@ import { battleApi } from '../lib/ai.js';
 import { Icon } from '../ui.jsx';
 import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS } from '../lib/battle.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
-
-const laneX = (lane) => 50 + (lane - 1) * 27;
+import { laneX, useFieldHeight, FallWord, FxLayer, sizeCls } from '../components/RushField.jsx';
 const POLL_MS = 700;
 
 let ac = null;
@@ -85,6 +84,10 @@ export default function Battle({ onClose }) {
   const restartT = useRef(null);
   const fails = useRef(0);
   const fxId = useRef(1);
+  const session = useRef(0);       // listening session counter: at most ONE log entry per session
+  const answered = useRef(0);      // the last session that already produced a log entry
+  const wiggle = useRef({ i: null, until: 0 });
+  const [fieldRef, fieldH] = useFieldHeight();
   const lastOk = useRef(Date.now());   // last successful contact with the server
   const [cut, setCut] = useState(false); // offline longer than the grace period: playing is paused until the server answers
   const cutRef = useRef(false);
@@ -93,9 +96,15 @@ export default function Battle({ onClose }) {
   const setP = (p) => { phaseRef.current = p; setPhase(p); };
   const mt = () => Date.now() + (clock.current?.offset || 0) - (sess.current?.startAt || Date.now());
 
-  const addFx = (lane, y, text, cls) => {
+  const addFx = (lane, y, text, cls, word) => {
     const id = fxId.current++;
-    setFx((f) => [...f.slice(-6), { id, x: lane == null ? 50 : Math.max(26, Math.min(74, laneX(lane))), y, text, cls }]);
+    const ghost = word ? { x: laneX(word.lane), text: word.word, kind: word.kind } : null;
+    setFx((f) => [...f.slice(-6), { id, x: lane == null ? 50 : Math.max(26, Math.min(74, laneX(lane))), y, text, cls, ghost }]);
+    setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
+  };
+  const flash = (kind, label) => {
+    const id = fxId.current++;
+    setFx((f) => [...f.slice(-6), { id, flash: kind, label }]);
     setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
   };
 
@@ -190,12 +199,15 @@ export default function Battle({ onClose }) {
   const listen = () => {
     if (phaseRef.current !== 'play' || cutRef.current || listening.current || !voice.current) return;
     listening.current = true;
+    session.current += 1;
     voice.current.start();
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
 
   const onResult = (alts, conf) => {
     if (phaseRef.current !== 'play' || cutRef.current || !sched.current) return;
+    if (answered.current === session.current) return; // a duplicate callback of the same listening session: ignored
+    answered.current = session.current;
     let t = Math.round(mt());
     const prev = log.current[log.current.length - 1];
     if (prev && t - prev.t < MIN_GAP_MS) t = prev.t + MIN_GAP_MS;
@@ -208,10 +220,12 @@ export default function Battle({ onClose }) {
     for (const e of rep.current.events.slice(before)) {
       if (e.type === 'hit') {
         const w = sched.current[e.i];
-        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade);
+        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade, w);
         sfx(e.grade === 'perfect' ? 'perfect' : 'good');
+        if (w.kind === 'gold') flash('gold', '×2');
       } else if (e.type === 'wrong') {
-        addFx(null, 0.4, `Heard “${e.heard}” · −30`, 'wrong'); sfx('wrong');
+        addFx(null, 0.4, `Heard “${e.heard}” · −${e.penalty}`, 'wrong'); sfx('wrong');
+        wiggle.current = { i: e.i, until: performance.now() + 420 };
         setShake(true); setTimeout(() => setShake(false), 380);
       } else if (e.type === 'unclear') addFx(null, 0.4, 'Didn’t catch that', 'unclear');
     }
@@ -258,7 +272,7 @@ export default function Battle({ onClose }) {
         for (const w of sched.current) {
           if (t > w.at + w.fallMs + GRACE_MS && !missedShown.current.has(w.i) && !rep.current?.cleared.has(w.i)) {
             missedShown.current.add(w.i);
-            addFx(w.lane, 1, `Missed “${w.word}”`, 'lost'); sfx('lost');
+            addFx(w.lane, 1, `Missed “${w.word}”`, 'lost', w); sfx('lost');
           }
         }
         if (t > duelLength(sched.current)) {
@@ -320,7 +334,7 @@ export default function Battle({ onClose }) {
         <ul className="rush-how">
           <li><b>30 words</b> fall for both of you at exactly the same moment.</li>
           <li><b>Quality wins:</b> Perfect 100, Close 60. Speed adds at most 20%, so rushing doesn’t win.</li>
-          <li>Wrong word −30. Noise or a glitch never counts as a mistake. A slow connection never changes your words.</li>
+          <li>Wrong word −30, then −15, then −5 on the same word. Noise or a glitch never counts as a mistake. A slow connection never changes your words.</li>
         </ul>
         {!support && <p className="error">Speech recognition isn’t available here. Play in the Sada Android app or in Chrome.</p>}
         <button className="btn primary big rush-go" disabled={!support || !!busy} onClick={() => act('quick')}>{busy === 'quick' ? 'Connecting…' : 'Quick match'}</button>
@@ -409,7 +423,7 @@ export default function Battle({ onClose }) {
         <div className="duel-side me">
           <span className="duel-name">You</span>
           <span className="duel-score">{mine.score}</span>
-          {mine.combo >= 2 && <span className="rush-combo">combo {mine.combo}</span>}
+          {mine.combo >= 2 && <span className="rush-combo" key={mine.combo}>combo {mine.combo}</span>}
         </div>
         <div className="duel-mid">
           <div className="duel-bar"><i style={{ width: `${Math.min(100, (done / DUEL_WORDS) * 100)}%` }} /></div>
@@ -422,19 +436,17 @@ export default function Battle({ onClose }) {
         </div>
       </header>
 
-      <div className="rush-field">
+      <div className="rush-field" ref={fieldRef}>
         {phase === 'count' && <div className="rush-count" key={Math.ceil(-t / 1000)}>{t < 0 ? Math.max(1, Math.ceil(-t / 1000)) : 'Go!'}</div>}
         {phase === 'ending' && <div className="rush-banner">Waiting for the result…</div>}
         {visible.map((w) => {
           const y = Math.min(1, (t - w.at) / w.fallMs);
           return (
-            <span key={w.i} className={`rw ${w.kind}${y > 0.82 ? ' danger' : ''}${w.word.length > 12 ? ' xl' : w.word.length > 9 ? ' long' : ''}`}
-              style={{ left: `${laneX(w.lane)}%`, top: `calc(${y * 100}% - ${y * 52}px)` }}>{w.word}</span>
+            <FallWord key={w.i} x={laneX(w.lane)} y={y} h={fieldH} cls={`${w.kind}${sizeCls(w.word)}`}
+              danger={y > 0.82} wiggle={wiggle.current.i === w.i && performance.now() < wiggle.current.until}>{w.word}</FallWord>
           );
         })}
-        {fx.map((e) => (
-          <span key={e.id} className={`rush-fx ${e.cls}`} style={{ left: `${e.x}%`, top: `calc(${e.y * 100}% - ${e.y * 52}px)` }}>{e.text}</span>
-        ))}
+        <FxLayer fx={fx} />
         <div className="rush-ground" />
       </div>
 

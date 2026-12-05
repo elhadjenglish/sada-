@@ -7,8 +7,7 @@ import {
   newGame, tick, applySpeech, judge, summary, savedForRush, multiplier, loadRushStats, recordRush, saveRushStats, LIVES, SLOW_MS,
 } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
-
-const laneX = (lane, lanes) => 50 + (lane - (lanes - 1) / 2) * 27; // 23% / 50% / 77%: long words stay on screen
+import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
 
 /* small sound effects (Web Audio, no files) */
 let ac = null;
@@ -63,6 +62,9 @@ export default function Rush({ onClose }) {
   const level = useRef(0);
   const restartT = useRef(null);
   const fxId = useRef(1);
+  const session = useRef(0);               // one listening session = at most one answer
+  const wiggle = useRef({ id: null, until: 0 });
+  const [fieldRef, fieldH] = useFieldHeight();
 
   const setP = (p) => { phaseRef.current = p; setPhase(p); };
 
@@ -71,7 +73,13 @@ export default function Rush({ onClose }) {
     const lanes = game.current?.lanes || 3;
     const x = word ? Math.max(26, Math.min(74, laneX(word.lane, lanes))) : 50;
     const y = word ? Math.min(1, word.y) : 0.5;
-    setFx((f) => [...f.slice(-6), { id, x, y, text, cls }]);
+    const ghost = word && cls !== 'wrong' ? { x: laneX(word.lane, lanes), text: word.word, kind: word.kind } : null;
+    setFx((f) => [...f.slice(-6), { id, x, y, text, cls, ghost }]);
+    setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
+  };
+  const flash = (kind, label) => {
+    const id = fxId.current++;
+    setFx((f) => [...f.slice(-6), { id, flash: kind, label }]);
     setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
   };
 
@@ -82,8 +90,12 @@ export default function Rush({ onClose }) {
         const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'close' ? `Close (heard “${e.heardAs}”)` : 'Good';
         addFx(e.word, `+${e.points} ${label}${special}`, e.grade);
         sfx(e.word.kind === 'gold' ? 'gold' : e.grade === 'perfect' ? 'perfect' : 'good');
+        if (e.word.kind === 'gold') flash('gold', 'Slow time');
+        else if (e.word.kind === 'heart') flash('heart');
+        if (game.current?.combo === 8) flash('fever', 'Fever ×2');
       } else if (e.type === 'wrong') {
         addFx(null, `Heard “${e.heard}” · −${e.penalty}`, 'wrong');
+        wiggle.current = { id: e.word?.id, until: performance.now() + 420 };
         setShake(true); setTimeout(() => setShake(false), 380); sfx('wrong');
       } else if (e.type === 'unclear') {
         addFx(null, 'Didn’t catch that, try again', 'unclear');
@@ -101,6 +113,7 @@ export default function Rush({ onClose }) {
   const listen = () => {
     if (phaseRef.current !== 'play' || listening.current || !voice.current) return;
     listening.current = true;
+    session.current += 1;
     voice.current.start();
   };
   const again = (ms) => {
@@ -128,7 +141,7 @@ export default function Rush({ onClose }) {
         if (g && phaseRef.current === 'play') {
           const r = judge(g.words.map((w) => ({ id: w.id, word: w.word })), e.alts || [], e.conf || []);
           setCaption({ text: r.heard, live: false, ok: r.outcome === 'hit' });
-          handle(applySpeech(g, r));
+          handle(applySpeech(g, r, session.current)); // a second callback for the same session is ignored
         }
         again(60);
         break;
@@ -218,7 +231,7 @@ export default function Rush({ onClose }) {
           <li><b>Say it clearly</b> and the word bursts. Say it early for more points.</li>
           <li><b>Perfect</b> = Sada heard exactly your word. <b>Close</b> = almost (like “sheep” for “ship”).</li>
           <li><b className="gold-t">Gold</b> words slow time, <b className="heart-t">♥</b> words heal, your tricky words count double.</li>
-          <li>Wrong word: −30 and your combo breaks. Noise or a glitch never costs you anything.</li>
+          <li>Wrong word: −30 and your combo breaks. Wrong again on the same word: −15, then −5. Noise or a glitch never costs you anything.</li>
         </ul>
         <p className="rush-src">{saved.length ? `${saved.length} of your words + Sada’s sound-practice words` : 'Sada’s sound-practice words. Save words to play with your own.'}</p>
         {stats.best > 0 && <p className="rush-best">Best score <b>{stats.best}</b></p>}
@@ -271,30 +284,26 @@ export default function Rush({ onClose }) {
   return (
     <div className={`rush rush-play${shake ? ' shake' : ''}${slow ? ' slow' : ''}${fever ? ' fever' : ''}`} role="application" aria-label="Speaking Rush game">
       <header className="rush-hud">
-        <span className="rush-lives" aria-label={`${g?.lives ?? LIVES} lives`}>
-          {Array.from({ length: LIVES }, (_, i) => <i key={i} className={i < (g?.lives ?? LIVES) ? 'on' : ''}>♥</i>)}
-        </span>
+        <Hearts lives={g?.lives ?? LIVES} max={LIVES} />
         <span className="rush-score">{g?.score ?? 0}</span>
         <span className="rush-meta">
-          {g && g.combo >= 2 && <b className="rush-combo">×{multiplier(g.combo)} · {g.combo}</b>}
+          {g && g.combo >= 2 && <b className={`rush-combo${fever ? ' hot' : ''}`} key={g.combo}>×{multiplier(g.combo)} · {g.combo}</b>}
           <span className="rush-wave">Wave {g?.wave ?? 1}</span>
         </span>
         <button className="rush-pause" onClick={() => pause('user')} aria-label="Pause"><Icon name="pause" size={20} /></button>
       </header>
 
-      <div className="rush-field">
+      <div className="rush-field" ref={fieldRef}>
         {slow && <div className="rush-slowbar" style={{ width: `${((g.slowUntil - g.t) / SLOW_MS) * 100}%` }} />}
         {g && g.t < g.bannerUntil && g.wave > 1 && <div className="rush-banner">Wave {g.wave}</div>}
         {phase === 'count' && <div className="rush-count" key={count}>{count || 'Go!'}</div>}
         {g?.words.map((w) => (
-          <span key={w.id} className={`rw ${w.kind}${w.y > 0.82 ? ' danger' : ''}${w.word.length > 12 ? ' xl' : w.word.length > 9 ? ' long' : ''}`}
-            style={{ left: `${laneX(w.lane, g.lanes)}%`, top: `calc(${w.y * 100}% - ${w.y * 52}px)` }}>
+          <FallWord key={w.id} x={laneX(w.lane, g.lanes)} y={w.y} h={fieldH} cls={`${w.kind}${sizeCls(w.word)}`}
+            danger={w.y > 0.82} wiggle={wiggle.current.id === w.id && performance.now() < wiggle.current.until}>
             {w.kind === 'heart' && <em>♥ </em>}{w.word}
-          </span>
+          </FallWord>
         ))}
-        {fx.map((e) => (
-          <span key={e.id} className={`rush-fx ${e.cls}`} style={{ left: `${e.x}%`, top: `calc(${e.y * 100}% - ${e.y * 52}px)` }}>{e.text}</span>
-        ))}
+        <FxLayer fx={fx} />
         <div className="rush-ground" />
       </div>
 

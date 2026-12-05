@@ -4,13 +4,13 @@
 // Fairness: the match is a fixed schedule built from a seed: the same words, lanes and timings for both players.
 // Nothing in the schedule depends on what a player does or on the network, so a slow connection only delays how
 // fast you SEE your opponent's score, never your own words.
-import { STARTER, judge } from './rush.js';
+import { STARTER, judge, wrongPenalty } from './rush.js';
 
 export const DUEL_WORDS = 30;
 export const GRACE_MS = 1500;        // a word can still be said this long after it lands (slow recogniser)
 export const MIN_GAP_MS = 250;       // two utterances closer than this are impossible -> rejected
 export const MAX_LOG = 200;
-export const WRONG_PENALTY = 30;
+export const WRONG_PENALTY = 30; // the first wrong answer on a word; then 15, then 5 (wrongPenalty in rush.js)
 
 function rng32(seed) {
   let a = seed >>> 0;
@@ -84,14 +84,21 @@ export const cleanLog = (log) => (Array.isArray(log) ? log : []).slice(0, MAX_LO
 export function replayDuel(schedule, log, upTo = Infinity) {
   const cleared = new Map(); // i -> { grade, points }
   let score = 0, combo = 0, bestCombo = 0, perfect = 0, good = 0, wrong = 0, unclear = 0;
+  const wrongCount = {}; // schedule index -> wrong answers aimed at that word (deterministic: same log = same result)
   const events = [];
   for (const u of log) {
     const targets = activeAt(schedule, u.t, cleared);
     const r = judge(targets.map((w) => ({ id: w.i, word: w.word })), u.alts, u.conf || []);
     if (r.outcome === 'unclear') { unclear += 1; events.push({ t: u.t, type: 'unclear' }); continue; }
     if (r.outcome === 'wrong') {
-      combo = 0; wrong += 1; score = Math.max(0, score - WRONG_PENALTY);
-      events.push({ t: u.t, type: 'wrong', heard: r.heard });
+      // aimed at the word closest to the ground at that moment (ties: the earlier word)
+      const aimed = targets.reduce((a, w) => (!a || (u.t - w.at) / w.fallMs > (u.t - a.at) / a.fallMs ? w : a), null);
+      if (!aimed) { unclear += 1; events.push({ t: u.t, type: 'unclear' }); continue; }
+      const n = (wrongCount[aimed.i] || 0) + 1;
+      wrongCount[aimed.i] = n;
+      const penalty = wrongPenalty(n);
+      combo = 0; wrong += 1; score -= penalty; // may go below zero
+      events.push({ t: u.t, type: 'wrong', heard: r.heard, penalty, i: aimed.i, attempt: n });
       continue;
     }
     for (const h of r.hits) {

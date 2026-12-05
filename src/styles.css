@@ -343,7 +343,7 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .rw.gold { background: linear-gradient(180deg, #FFE39A, #FFC23D); color: #3A2600; box-shadow: 0 0 22px rgba(255,209,102,.7); }
 .rw.boss { background: #fff; outline: 3px solid #B8A6FF; box-shadow: 0 0 22px rgba(160,140,255,.7); }
 .rw.heart { background: #FFE5EB; color: #8A1530; } .rw.heart em { font-style: normal; color: #E0365A; }
-.rw.danger { animation: rush-pulse .5s ease-in-out infinite alternate; }
+.rush-demo .rw.danger { animation: rush-pulse .5s ease-in-out infinite alternate; }
 @keyframes rush-pulse { to { box-shadow: 0 0 0 4px rgba(255,90,120,.65), 0 6px 18px rgba(0,0,0,.35); } }
 
 .rush-fx { position: absolute; transform: translate(-50%, 0); z-index: 3; pointer-events: none; white-space: nowrap;
@@ -355,13 +355,16 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .rush-fx.lost { color: #FF9DB0; }
 @keyframes rush-fx { from { opacity: 0; transform: translate(-50%, 6px) scale(.9); } 15% { opacity: 1; transform: translate(-50%, 0) scale(1.05); }
   to { opacity: 0; transform: translate(-50%, -46px) scale(1); } }
-.rush.shake .rush-field { animation: rush-shake .38s; }
-@keyframes rush-shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
+.rush-field::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 5; border-radius: inherit; opacity: 0;
+  box-shadow: inset 0 0 0 2px rgba(255,90,120,.7), inset 0 0 36px rgba(255,90,120,.35); }
+.rush.shake .rush-field::after { animation: rush-redflash .42s ease-out; } /* a wrong answer: the word wiggles and the edge flashes red; the field itself stays still */
+@keyframes rush-redflash { 0% { opacity: 0; } 25% { opacity: 1; } 100% { opacity: 0; } }
 
 .rush-banner, .rush-count { position: absolute; left: 50%; top: 38%; transform: translate(-50%, -50%); z-index: 4;
   font-family: var(--display); font-weight: 800; color: #fff; animation: rush-pop .7s ease-out both; }
 .rush-banner { font-size: 34px; color: #FFD166; }
 .rush-count { font-size: 84px; }
+@keyframes pop-in { from { opacity: 0; transform: scale(.6); } 40% { opacity: 1; transform: scale(1.1); } to { opacity: 1; transform: scale(1); } } /* centred in the flow (no translate) */
 @keyframes rush-pop { from { opacity: 0; transform: translate(-50%, -50%) scale(.6); } 40% { opacity: 1; transform: translate(-50%, -50%) scale(1.1); } to { transform: translate(-50%, -50%) scale(1); } }
 
 .rush-mic { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 8px 16px; border-radius: 999px; background: rgba(255,255,255,.08); }
@@ -374,7 +377,7 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .rush-card { width: min(360px, 100%); background: #251C45; border: 1px solid rgba(255,255,255,.1); border-radius: 24px; padding: 22px; display: grid; gap: 10px; text-align: center; }
 .rush-card .h3 { color: #fff; margin: 0; }
 
-.rush-newbest { margin: 0; color: #2A1D00; background: #FFD166; padding: 4px 14px; border-radius: 999px; font-weight: 800; animation: rush-pop .7s both; position: relative; transform: none; left: auto; top: auto; }
+.rush-newbest { margin: 0; color: #2A1D00; background: #FFD166; padding: 4px 14px; border-radius: 999px; font-weight: 800; animation: pop-in .7s both; position: relative; transform: none; left: auto; top: auto; }
 .rush-final { margin: 0; font-family: var(--display); font-size: 72px; font-weight: 800; line-height: 1; color: #fff; }
 .rush-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; width: min(380px, 100%); }
 .rush-stats div { background: rgba(255,255,255,.07); border-radius: 14px; padding: 10px 4px; display: grid; }
@@ -434,7 +437,7 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .duel-quit { margin-left: auto; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.08); color: #CFC6EE; flex: none; }
 .rush-play.duel .rush-banner { font-size: 22px; color: #fff; white-space: nowrap; }
 .duel-result { margin: 0; font-family: var(--display); font-weight: 800; font-size: 44px; line-height: 1.05; }
-.duel-result.me { color: #FFD166; text-shadow: 0 0 30px rgba(255,209,102,.5); animation: rush-pop .7s both; position: relative; transform: none; left: auto; top: auto; }
+.duel-result.me { color: #FFD166; text-shadow: 0 0 30px rgba(255,209,102,.5); animation: pop-in .7s both; position: relative; transform: none; left: auto; top: auto; }
 .duel-result.opp { color: #fff; } .duel-result.draw { color: #B8A6FF; }
 .duel-table { width: min(380px, 100%); display: grid; gap: 4px; }
 .duel-row { display: grid; grid-template-columns: 1fr 80px 80px; align-items: center; padding: 8px 12px; border-radius: 12px; background: rgba(255,255,255,.06); }
@@ -606,3 +609,102 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
   .worlds *, .worlds *::before, .worlds *::after { animation: none !important; transition: none !important; }
   .wbig.on { opacity: 1; }
 }
+
+/* ---------------- falling words (shared by Free Play, Worlds and Duel: src/components/RushField.jsx) ----------------
+   Layers: .rw-slot moves (transform, every frame) > .rw-move sways / wiggles > .rw is the word.
+   Only transform and opacity are animated; no blur filters, no per-frame layout. */
+.rw-slot { position: absolute; z-index: 1; will-change: transform; contain: layout style; }
+.rw-slot .rw { position: relative; left: auto; top: auto; transform: none; display: block; overflow: hidden;
+  border: 1px solid rgba(255,255,255,.9);
+  background: linear-gradient(180deg, #FFFFFF 0%, #F1EDFB 100%);
+  box-shadow: 0 8px 18px rgba(8,4,24,.42), 0 2px 0 rgba(255,255,255,.6) inset, inset 0 -3px 0 rgba(90,63,192,.2);
+  animation: rw-in .42s cubic-bezier(.2, 1.5, .4, 1) both; }
+.rw-move { position: relative; border-radius: 999px; animation: rw-sway 3.2s ease-in-out infinite alternate; }
+.rw-slot:nth-child(2n) .rw-move { animation-duration: 2.7s; animation-delay: -1.1s; }
+.rw-move.wiggle { animation: rw-wiggle .42s ease-in-out; }
+@keyframes rw-in { from { opacity: 0; transform: translateY(-10px) scale(.55); } 60% { opacity: 1; } to { opacity: 1; transform: none; } }
+@keyframes rw-sway { from { transform: translateX(-2px) rotate(-1.2deg); } to { transform: translateX(2px) rotate(1.2deg); } }
+@keyframes rw-wiggle { 0%, 100% { transform: none; } 20% { transform: translateX(-7px) rotate(-4deg); } 40% { transform: translateX(6px) rotate(3deg); }
+  60% { transform: translateX(-4px) rotate(-2deg); } 80% { transform: translateX(2px); } }
+.rw-move.wiggle .rw { box-shadow: 0 0 0 3px rgba(255,90,120,.85), 0 8px 18px rgba(8,4,24,.42); }
+
+/* close to the ground: a pulsing red ring (opacity only) */
+.rw-move::after { content: ""; position: absolute; inset: -5px; border-radius: 999px; pointer-events: none; opacity: 0;
+  border: 3px solid rgba(255,90,120,.85); }
+.rw-slot.danger .rw-move::after { animation: rw-danger .5s ease-in-out infinite alternate; }
+@keyframes rw-danger { from { opacity: .25; transform: scale(.98); } to { opacity: 1; transform: scale(1.03); } }
+
+/* golden word: warm gradient and a light sweep */
+.rw-slot .rw.gold { border-color: #FFF1C2; background: linear-gradient(180deg, #FFEBAE 0%, #FFC94F 55%, #F5AE1F 100%);
+  box-shadow: 0 0 0 2px rgba(255,209,102,.35), 0 0 22px rgba(255,200,80,.65), 0 8px 18px rgba(8,4,24,.4); }
+.rw-slot .rw.gold::before { content: ""; position: absolute; top: -20%; bottom: -20%; left: 0; width: 40%; pointer-events: none;
+  background: linear-gradient(100deg, transparent, rgba(255,255,255,.75), transparent); transform: translateX(-160%) skewX(-18deg);
+  animation: rw-shine 2.2s ease-in-out .5s infinite; }
+@keyframes rw-shine { 0% { transform: translateX(-160%) skewX(-18deg); } 55%, 100% { transform: translateX(330%) skewX(-18deg); } }
+
+/* heart word */
+.rw-slot .rw.heart { border-color: #FFD3DD; background: linear-gradient(180deg, #FFF0F3, #FFD3DD); }
+.rw-slot .rw.heart em { display: inline-block; animation: rw-beat 1s ease-in-out infinite; }
+@keyframes rw-beat { 0%, 100% { transform: scale(1); } 15% { transform: scale(1.25); } 30% { transform: scale(1); } 45% { transform: scale(1.15); } }
+
+/* Worlds: decoys and twins keep their own look */
+.worlds .rw-slot { max-width: 46%; }
+.worlds .rw-slot .rw { max-width: 100%; }
+.worlds .rw-slot .rw.decoy { background: rgba(255,255,255,.16); border: 2px dashed rgba(255,255,255,.45); box-shadow: none; }
+.worlds .rw-slot .rw.glow { box-shadow: 0 0 0 3px var(--wb), 0 0 22px color-mix(in srgb, var(--wb) 55%, transparent), 0 8px 18px rgba(8,4,24,.4); }
+
+/* after a hit the word bursts; after a miss it sinks and fades */
+.rw-ghost { z-index: 2; pointer-events: none; }
+.rw-ghost .rw { position: relative; left: auto; top: auto; transform: none; display: block; box-shadow: none; animation: rw-burst .45s ease-out forwards; }
+.rw-ghost.perfect .rw { animation-name: rw-burst-big; }
+.rw-ghost::after { content: ""; position: absolute; left: 50%; top: 50%; width: 64px; height: 64px; margin: -32px 0 0 -32px; border-radius: 50%;
+  border: 3px solid #9FE8CF; opacity: 0; animation: rw-ring .5s ease-out forwards; }
+.rw-ghost.perfect::after { border-color: #FFD166; }
+.rw-ghost.lost .rw { background: rgba(255,157,176,.25); color: #FFD7DF; border-color: rgba(255,127,152,.6); animation: rw-sink .7s ease-in forwards; }
+.rw-ghost.lost::after { display: none; }
+@keyframes rw-burst { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(1.3); } }
+@keyframes rw-burst-big { 0% { opacity: 1; transform: scale(1); } 30% { opacity: 1; transform: scale(1.15); } 100% { opacity: 0; transform: scale(1.45); } }
+@keyframes rw-ring { from { opacity: .9; transform: scale(.4); } to { opacity: 0; transform: scale(2.1); } }
+@keyframes rw-sink { from { opacity: .9; transform: none; } to { opacity: 0; transform: translateY(26px) scale(.9); } }
+
+.rush-fx.over { margin-top: -38px; } /* the label floats above the word that bursts */
+
+/* full-field flashes: golden slow time, a heart won back, fever */
+.rush-flash { position: absolute; inset: 0; z-index: 4; pointer-events: none; display: grid; place-items: center; opacity: 0;
+  animation: rush-flash .9s ease-out forwards; }
+.rush-flash.gold { background: radial-gradient(circle at 50% 45%, rgba(255,209,102,.38), rgba(120,190,255,.12) 60%, transparent 80%); }
+.rush-flash.heart { background: radial-gradient(circle at 50% 50%, rgba(255,127,152,.3), transparent 70%); }
+.rush-flash.fever { background: radial-gradient(circle at 50% 40%, rgba(255,209,102,.3), transparent 70%); }
+.rush-flash b { font-family: var(--display); font-weight: 800; font-size: 30px; color: #FFE39A; letter-spacing: .02em;
+  text-shadow: 0 2px 0 rgba(0,0,0,.3), 0 0 18px rgba(255,209,102,.7); animation: rush-flash-word .9s cubic-bezier(.2, 1.5, .4, 1) forwards; }
+@keyframes rush-flash { 0% { opacity: 0; } 18% { opacity: 1; } 100% { opacity: 0; } }
+@keyframes rush-flash-word { from { transform: scale(.6); } 35% { transform: scale(1.08); } to { transform: scale(1); } }
+
+/* HUD: combo pops on every step, hearts drop or pop back */
+.rush-combo { display: inline-block; animation: rush-combo .32s cubic-bezier(.2, 1.6, .4, 1); }
+.rush-combo.hot { color: #FFE39A; text-shadow: 0 0 10px rgba(255,209,102,.7); }
+@keyframes rush-combo { from { transform: scale(1.45); } to { transform: scale(1); } }
+.rush-lives i { display: inline-block; }
+.rush-lives i.drop { animation: rush-heart-drop .6s ease-out; }
+.rush-lives i.gain { animation: rush-heart-gain .6s cubic-bezier(.2, 1.7, .4, 1); }
+@keyframes rush-heart-drop { 0% { transform: scale(1.3); color: #FF7F98; } 40% { transform: translateY(4px) scale(.8) rotate(-12deg); } 100% { transform: none; } }
+@keyframes rush-heart-gain { 0% { transform: scale(0); } 60% { transform: scale(1.5); } 100% { transform: scale(1); } }
+
+/* fever: the border glows in a slow pulse (opacity of a pseudo layer, not a repaint of the field) */
+.rush-field::before { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; opacity: 0;
+  box-shadow: inset 0 0 0 2px rgba(255,209,102,.75), inset 0 0 50px rgba(255,209,102,.3); transition: opacity .3s; }
+.rush.fever .rush-field::before { opacity: 1; animation: rush-fever 1.1s ease-in-out infinite alternate; }
+@keyframes rush-fever { from { opacity: .55; } to { opacity: 1; } }
+
+/* reduced motion: no sway, pops, wiggles, sweeps or bursts; feedback text stays readable (fades only) */
+@media (prefers-reduced-motion: reduce) {
+  .rw-move, .rw-slot .rw, .rw-slot .rw::before, .rw-slot .rw.heart em, .rush-combo, .rush-lives i, .rush.fever .rush-field::before { animation: none !important; }
+  .rw-slot.danger .rw-move::after { animation: none !important; opacity: .9; }
+  .rw-slot .rw.gold::before { display: none; }
+  .rw-ghost { display: none; }
+  .rush-fx { animation: rush-fade .95s linear forwards !important; animation-duration: .95s !important; }
+  .rush-flash { animation: rush-fade .9s linear forwards !important; }
+  .rush-flash b { animation: none !important; }
+  .rush.shake .rush-field::after { animation: rush-fade .42s linear !important; }
+}
+@keyframes rush-fade { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }

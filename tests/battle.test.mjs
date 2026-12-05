@@ -28,7 +28,7 @@ test('replay: perfect run, missed words, wrong words', () => {
   const none = replayDuel(s, []);
   assert.equal(none.missed, DUEL_WORDS); assert.equal(none.score, 0);
   const wrong = replayDuel(s, [{ t: s[0].at + 100, alts: ['banana'], conf: [0.9] }]);
-  assert.equal(wrong.wrong, 1); assert.equal(wrong.score, 0);
+  assert.equal(wrong.wrong, 1); assert.equal(wrong.score, -30); // negative scores are allowed
 });
 
 test('fairness: speed adds at most 20%, quality matters more', () => {
@@ -287,4 +287,51 @@ test('server: clear message when Redis is not configured', async () => {
     const r = await call({ action: 'status' });
     assert.equal(r.status, 503); assert.ok(r.setup);
   } finally { process.env.UPSTASH_REDIS_REST_URL = u; }
+});
+
+/* ---------------- unified progressive penalties (Duel) ---------------- */
+test('Duel replay: -30 / -15 / -5 on the same word, a new word restarts at -30, negative allowed', () => {
+  const s = duelSchedule(21);
+  const w0 = s[0], w1 = s[1];
+  const t = w0.at + 200;
+  const log = [0, 1, 2, 3].map((k) => ({ t: t + k * 300, alts: ['banana'], conf: [0.9] }));
+  const r = replayDuel(s, log);
+  assert.equal(r.score, -55); assert.equal(r.wrong, 4);
+  assert.deepEqual(r.events.filter((e) => e.type === 'wrong').map((e) => e.penalty), [30, 15, 5, 5]);
+  // later, the second word is the one closest to the ground once the first is cleared
+  const log2 = [{ t: w0.at + 200, alts: ['banana'], conf: [0.9] }, { t: w1.at + 100, alts: [w0.word], conf: [0.9] }, { t: w1.at + 500, alts: ['banana'], conf: [0.9] }];
+  const r2 = replayDuel(s, log2);
+  assert.deepEqual(r2.events.filter((e) => e.type === 'wrong').map((e) => [e.i, e.penalty]), [[0, 30], [1, 30]]);
+});
+
+test('Duel: nothing on screen or noise never costs points', () => {
+  const s = duelSchedule(22);
+  const r = replayDuel(s, [{ t: 100, alts: ['banana'], conf: [0.9] }, { t: s[0].at + 200, alts: ['uh'], conf: [0.1] }]);
+  assert.equal(r.score, 0); assert.equal(r.wrong, 0);
+});
+
+test('Duel: both phones and the server get the same score from the same log; a duplicated event is refused', () => {
+  const s = duelSchedule(23);
+  const log = [{ t: s[0].at + 100, alts: ['banana'], conf: [0.9] }, { t: s[0].at + 400, alts: ['nope'], conf: [0.9] }, { t: s[0].at + 700, alts: [s[0].word], conf: [0.9] }];
+  const phoneA = replayDuel(s, cleanLog(JSON.parse(JSON.stringify(log))));
+  const server = replayDuel(duelSchedule(23), cleanLog(log));
+  assert.deepEqual({ ...phoneA, cleared: [...phoneA.cleared] }, { ...server, cleared: [...server.cleared] });
+  assert.equal(server.score, -45 + server.events.find((e) => e.type === 'hit').points);
+  assert.equal(logProblem([log[0], log[0]], 1e9), 'too fast'); // the same answer twice can't be sent
+});
+
+test('server: progressive penalties in the official result, identical on both phones', async () => {
+  const { a, b, sched, len } = await startMatch();
+  try {
+    const w = sched[0];
+    a.log = [{ t: w.at + 100, alts: ['banana'], conf: [0.9] }, { t: w.at + 400, alts: ['banana'], conf: [0.9] }, { t: w.at + 700, alts: ['banana'], conf: [0.9] }];
+    b.log = [{ t: w.at + 100, alts: [w.word], conf: [0.9] }];
+    await play(len + 2000, [a, b]);
+    await poll(a, { log: a.log, final: true });
+    const endB = await poll(b, { log: b.log, final: true });
+    const endA = await poll(a);
+    assert.equal(endA.end.me.score, -50); assert.equal(endA.end.me.wrong, 3);
+    assert.deepEqual(endA.end.me, endB.end.opp); assert.deepEqual(endA.end.opp, endB.end.me);
+    assert.equal(endA.end.winner, 'opp');
+  } finally { restoreClock(); }
 });

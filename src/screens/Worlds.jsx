@@ -5,6 +5,7 @@ import { nativeAvailable, nativePause } from '../lib/native.js';
 import { Icon } from '../ui.jsx';
 import { LIVES, SLOW_MS } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
 import {
   WORLDS, STAGES, STAGE_SPEC, STAGE_COUNT, world, stageInfo, buildStage, newStage, tickStage, judgeStage, applyStage,
   stageResult, loadProgress, saveProgress, recordStage, isUnlocked, worldUnlocked, worldStars, worldComplete, currentStage,
@@ -306,8 +307,6 @@ const PAUSE_TEXT = {
   permission: ['Microphone needed', 'Allow the microphone for Sada to play. Nothing was counted against you.'],
   unavailable: ['English speech recognition isn’t available', 'Install or enable English (US) in your phone’s speech recognition settings, then try again.'],
 };
-const laneX = (lane) => 50 + (lane - 1) * 27;
-
 function ResultStars({ n }) {
   return (
     <div className="wresult-stars" aria-label={`${n} of 3 stars`}>
@@ -347,6 +346,8 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
   const restartT = useRef(null);
   const tipT = useRef(null);
   const fxId = useRef(1);
+  const wiggle = useRef({ id: null, until: 0 });
+  const [fieldRef, fieldH] = useFieldHeight();
   const setP = (p) => { phaseRef.current = p; setPhase(p); };
 
   const sounds = useMemo(() => {
@@ -364,7 +365,13 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
     const id = fxId.current++;
     const x = word ? Math.max(26, Math.min(74, laneX(word.lane))) : 50;
     const y = word ? Math.min(1, word.y) : 0.4;
-    setFx((f) => [...f.slice(-6), { id, x, y, text, cls }]);
+    const ghost = word && cls !== 'wrong' ? { x: laneX(word.lane), text: word.item?.show ?? word.word, kind: word.kind } : null;
+    setFx((f) => [...f.slice(-6), { id, x, y, text, cls, ghost }]);
+    setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
+  };
+  const flash = (kind, label) => {
+    const id = fxId.current++;
+    setFx((f) => [...f.slice(-6), { id, flash: kind, label }]);
     setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 950);
   };
   const flashTip = (it) => {
@@ -381,7 +388,9 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
         addFx(e.word, `+${e.points} ${label}`, e.grade === 'perfect' ? 'perfect' : 'good');
         sfx(e.grade === 'perfect' ? 'perfect' : 'good');
         if (e.grade !== 'perfect') flashTip(e.word.item);
+        if (e.word.kind === 'gold') flash('gold', 'Slow time');
       } else if (e.type === 'wrong') {
+        wiggle.current = { id: e.word?.id, until: performance.now() + 420 };
         addFx(null, e.twin ? `That was its twin “${e.heard}” · −${e.penalty}` : `Heard “${e.heard}” · −${e.penalty}`, 'wrong');
         setShake(true); setTimeout(() => setShake(false), 380); sfx('wrong');
         if (e.twin) flashTip(game.current?.words.find((x) => !x.decoy)?.item);
@@ -561,16 +570,14 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
   return (
     <div className={`rush rush-play worlds${shake ? ' shake' : ''}${slow ? ' slow' : ''}`} data-world={worldId} role="application" aria-label={stageTitle(stageNo)}>
       <header className="rush-hud">
-        <span className="rush-lives" aria-label={`${g?.lives ?? LIVES} lives`}>
-          {Array.from({ length: LIVES }, (_, i) => <i key={i} className={i < (g?.lives ?? LIVES) ? 'on' : ''}>♥</i>)}
-        </span>
+        <Hearts lives={g?.lives ?? LIVES} max={LIVES} />
         <span className="rush-score">{g?.score ?? 0}</span>
         <span className="rush-meta"><span className="rush-wave">{resolved}/{g?.total ?? items.length}</span><span className="rush-wave">{STAGE_NAME[info.type]}</span></span>
         <button className="rush-pause" onClick={() => pause('user')} aria-label="Pause"><Icon name="pause" size={20} /></button>
       </header>
       <div className="wstagebar"><i style={{ width: `${(resolved / (g?.total || 1)) * 100}%` }} /></div>
 
-      <div className="rush-field">
+      <div className="rush-field" ref={fieldRef}>
         {slow && <div className="rush-slowbar" style={{ width: `${((g.slowUntil - g.t) / SLOW_MS) * 100}%` }} />}
         {phase === 'count' && <div className="rush-count" key={count}>{count || 'Go!'}</div>}
         {g?.words.map((x) => {
@@ -578,14 +585,15 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
           const text = x.decoy ? x.word : it.show;
           const arabicMain = !x.decoy && it.recall;
           return (
-            <span key={x.id} className={`rw ${x.decoy ? 'decoy' : x.kind}${!x.decoy && it.twin ? ' glow' : ''}${x.y > 0.82 && !x.decoy ? ' danger' : ''}${text.length > 12 ? ' xl' : text.length > 9 ? ' long' : ''}${arabicMain ? ' ar' : ''}`}
-              style={{ left: `${laneX(x.lane)}%`, top: `calc(${x.y * 100}% - ${x.y * 52}px)` }}>
+            <FallWord key={x.id} x={laneX(x.lane)} y={x.y} h={fieldH}
+              cls={`${x.decoy ? 'decoy' : x.kind}${!x.decoy && it.twin ? ' glow' : ''}${sizeCls(text)}${arabicMain ? ' ar' : ''}`}
+              danger={x.y > 0.82 && !x.decoy} wiggle={wiggle.current.id === x.id && performance.now() < wiggle.current.until}>
               <span dir={arabicMain ? 'rtl' : 'ltr'} lang={arabicMain ? 'ar' : 'en'}>{text}</span>
               {!x.decoy && !arabicMain && spec.arabic === 'below' && <small dir="rtl" lang="ar">{it.ar}</small>}
-            </span>
+            </FallWord>
           );
         })}
-        {fx.map((e) => <span key={e.id} className={`rush-fx ${e.cls}`} style={{ left: `${e.x}%`, top: `calc(${e.y * 100}% - ${e.y * 52}px)` }}>{e.text}</span>)}
+        <FxLayer fx={fx} />
         <div className="rush-ground" />
       </div>
 

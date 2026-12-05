@@ -36,7 +36,31 @@ Unlocks are worked out from the stars, never stored, so they can't get out of st
   the ground. With no word on screen nothing is counted.
 - The score can go below zero; it is never clamped. Stars come only from accuracy, never from the score.
 - One listening session gives at most one answer: a recogniser callback that fires twice is applied once.
-- Free Play and Duel keep their own scoring (−30, not below zero).
+- The same penalty rule is used in Free Play and Duel (one function: `wrongPenalty` in `src/lib/rush.js`).
+
+## Wrong-answer penalties in every mode (Worlds, Free Play, Duel)
+
+- Per word: 1st wrong −30, 2nd −15, 3rd and later −5. A different word starts again at −30.
+- The score may go below zero. It is never clamped.
+- Counters reset with every new game, stage attempt or duel.
+- Which word a wrong answer counts against: the word closest to the ground (Worlds twins: the real word of the pair, never the decoy).
+- No word on screen, noise, "no match", engine errors, timeouts → never a penalty.
+- One listening session gives at most one answer. A second callback for the same session is ignored
+  (Free Play and Worlds: `applySpeech` / `applyStage` take the session id; Duel: the phone adds at most one log entry per session).
+- Duel: the server replays each player's log with `replayDuel` (src/lib/battle.js), the same code the phones run, so the
+  per-word counters are rebuilt from the log in order and the official score is identical everywhere. Two log entries
+  closer than 250 ms are refused by the server (`logProblem`), so a duplicated entry can't count twice.
+- Unchanged: Perfect/Close points, speed bonus, combo, fever, golden and heart words, hearts and missed words.
+
+## Falling words: look and animation
+
+Shared component `src/components/RushField.jsx` (geometry in `src/lib/rushField.js`), used by all three modes.
+- Lanes (23% / 50% / 77%), fall speed, spawn timing and word order are unchanged; only the drawing changed.
+- Words move with `transform: translate3d` (no layout work per frame); every animation uses transform/opacity only.
+- Entrance pop, slow sway, pulsing red ring near the ground, light sweep on golden words, beating heart icon.
+- Hit: the word bursts (gold ring for Perfect). Wrong: the aimed word wiggles and the field edge flashes red (the field no
+  longer shakes). Missed: the word sinks and fades. Golden word: "Slow time" flash. Fever: glowing border. Hearts drop or pop back.
+- Reduced motion (system setting): no sway, pops, wiggles, sweeps or bursts; feedback text fades in place and stays readable.
 
 ## Navigation
 `src/lib/worldsNav.js` is the screen's state machine: map → card → playing → (Try again | map | Next).

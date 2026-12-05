@@ -83,6 +83,7 @@ test('scoring: perfect beats good, earlier is worth more, combos multiply, wrong
   const [low] = applySpeech(g, { outcome: 'hit', hits: [{ id: 99, grade: 'good' }] });
   assert.equal(low.points, 60);
   const before = g.score;
+  g.words.push({ id: 100, word: 'pen', kind: 'plain', y: 0.4, fallMs: 9000, heldMs: 0 }); // a word to aim at
   applySpeech(g, { outcome: 'wrong', heard: 'banana' });
   assert.equal(g.score, before - 30); assert.equal(g.combo, 0);
   applySpeech(g, { outcome: 'unclear' });
@@ -90,10 +91,11 @@ test('scoring: perfect beats good, earlier is worth more, combos multiply, wrong
   assert.equal(multiplier(0), 1); assert.equal(multiplier(4), 1.5); assert.equal(multiplier(40), 3);
 });
 
-test('score never goes below zero', () => {
+test('the score may go below zero (rule changed: it used to stop at zero)', () => {
   const g = newGame({ seed: 4 });
+  g.words.push({ id: 1, word: 'pen', kind: 'plain', y: 0.3, fallMs: 9000, heldMs: 0 });
   applySpeech(g, { outcome: 'wrong', heard: 'x' });
-  assert.equal(g.score, 0);
+  assert.equal(g.score, -30);
 });
 
 test('waves: every 8 cleared words speeds things up; gold slows time; hearts heal', () => {
@@ -151,4 +153,61 @@ test('best score is kept and storage failures are harmless', () => {
   const broken = { getItem() { throw new Error('x'); }, setItem() { throw new Error('x'); } };
   assert.deepEqual(loadRushStats(broken), { best: 0, games: 0, words: 0 });
   saveRushStats(st, broken);
+});
+
+/* ---------------- unified progressive penalties (Free Play) ---------------- */
+import { wrongPenalty, aimedWord } from '../src/lib/rush.js';
+
+const withWords = (...ys) => { const g = newGame({ seed: 9 }); ys.forEach((y, i) => g.words.push({ id: i + 1, word: 'w' + i, kind: 'plain', y, fallMs: 9000, heldMs: 0 })); return g; };
+const bad = (g, id) => applySpeech(g, { outcome: 'wrong', heard: 'banana' }, id);
+
+test('Free Play penalties: -30, -15, then -5 on the same word; a new word starts at -30; negative kept', () => {
+  assert.deepEqual([1, 2, 3, 7].map(wrongPenalty), [30, 15, 5, 5]);
+  const g = withWords(0.5);
+  g.score = 10;
+  const seq = []; for (let i = 0; i < 4; i++) { bad(g); seq.push(g.score); }
+  assert.deepEqual(seq, [-20, -35, -40, -45]);
+  g.words.push({ id: 2, word: 'next', kind: 'plain', y: 0.9, fallMs: 9000, heldMs: 0 }); // a new word, now lowest
+  bad(g); assert.equal(g.score, -75);
+  assert.equal(g.stats.wrong, 5);
+});
+
+test('Free Play: the wrong answer counts against the word closest to the ground; correct answers never count', () => {
+  const g = withWords(0.2, 0.7);
+  bad(g); assert.deepEqual(g.wrongCount, { 2: 1 });
+  applySpeech(g, { outcome: 'hit', hits: [{ id: 1, grade: 'perfect' }] });
+  assert.deepEqual(g.wrongCount, { 2: 1 });
+  assert.equal(aimedWord([]), null);
+});
+
+test('Free Play: noise, engine problems, nothing on screen and duplicate callbacks never cost points', () => {
+  const g = withWords(0.5);
+  applySpeech(g, judge([{ id: 1, word: 'w0' }], [], []));
+  applySpeech(g, judge([{ id: 1, word: 'w0' }], ['uh'], [0.1]));
+  assert.equal(g.score, 0);
+  bad(g, 5); bad(g, 5); bad(g, 5);
+  assert.equal(g.score, -30); assert.equal(g.stats.wrong, 1);
+  const empty = newGame({ seed: 1 });
+  bad(empty); assert.equal(empty.score, 0); assert.equal(empty.stats.wrong, 0);
+});
+
+test('Free Play: a new game resets the counters; gold, hearts and saved-word grades still work', () => {
+  const g = withWords(0.5); bad(g); bad(g);
+  const n = newGame({ seed: 9 });
+  assert.deepEqual(n.wrongCount, {}); assert.equal(n.score, 0); assert.equal(n.seen.size, 0);
+  n.words.push({ id: 1, word: 'gold', wordId: 'w1', kind: 'gold', y: 0.5, fallMs: 9000, heldMs: 0 });
+  applySpeech(n, { outcome: 'hit', hits: [{ id: 1, grade: 'perfect' }] });
+  assert.ok(n.slowUntil > n.t);
+  n.lives = 1; n.words.push({ id: 2, word: 'heart', kind: 'heart', y: 0.5, fallMs: 9000, heldMs: 0 });
+  applySpeech(n, { outcome: 'hit', hits: [{ id: 2, grade: 'good' }] });
+  assert.equal(n.lives, 2);
+  assert.deepEqual(summary(n).grades, [{ id: 'w1', quality: 4 }]);
+});
+
+test('timing and difficulty are unchanged by this update', () => {
+  assert.deepEqual([1, 2, 3, 4, 5].map((w) => waveSpec(w)), [
+    { fallMs: 11000, gapMs: 3400, maxActive: 1 }, { fallMs: 10010, gapMs: 3060, maxActive: 2 },
+    { fallMs: 9109, gapMs: 2754, maxActive: 2 }, { fallMs: 8289, gapMs: 2479, maxActive: 3 }, { fallMs: 7543, gapMs: 2231, maxActive: 3 },
+  ]);
+  assert.equal(multiplier(8), 2);
 });

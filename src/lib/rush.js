@@ -151,6 +151,8 @@ export function newGame({ saved = [], level = 'A2', seed = Date.now(), lanes = 3
     saved, savedIdx: 0, recent: [], rnd: rng32(seed),
     stats: { perfect: 0, good: 0, wrong: 0, lost: 0, unclear: 0 },
     outcomes: {}, // word -> { word, wordId, best: 'perfect'|'good'|null, lost: n }
+    wrongCount: {}, // word id on screen -> wrong answers aimed at it in this game
+    seen: new Set(), // utterance ids already applied
   };
 }
 
@@ -213,13 +215,34 @@ export function tick(g, dt, { hold = false } = {}) {
 }
 
 /** Applies a judged utterance. Returns events for effects and sounds. */
-export function applySpeech(g, result) {
+/** Penalty for the nth wrong answer on the same word (all modes): -30, then -15, then -5 each. */
+export const wrongPenalty = (n) => (n <= 1 ? 30 : n === 2 ? 15 : 5);
+
+/** The word a wrong answer was aimed at: the one closest to the ground (or null when nothing is on screen). */
+export const aimedWord = (words) => words.reduce((a, w) => (!a || w.y > a.y ? w : a), null);
+
+/**
+ * Applies a judged utterance. utteranceId (optional): the same id is applied once (a recogniser callback that fires
+ * twice). Wrong answers cost 30 / 15 / 5 for the same word and may take the score below zero.
+ */
+export function applySpeech(g, result, utteranceId) {
   const ev = [];
   if (g.over) return ev;
+  if (utteranceId != null) {
+    g.seen ||= new Set();
+    if (g.seen.has(utteranceId)) return ev;
+    g.seen.add(utteranceId);
+  }
   if (result.outcome === 'unclear') { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: result.heard }); return ev; }
   if (result.outcome === 'wrong') {
-    g.combo = 0; g.stats.wrong += 1; g.score = Math.max(0, g.score - 30);
-    ev.push({ type: 'wrong', heard: result.heard, penalty: 30 });
+    const aimed = aimedWord(g.words);
+    if (!aimed) { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: result.heard }); return ev; } // nothing to answer
+    g.wrongCount ||= {};
+    const n = (g.wrongCount[aimed.id] || 0) + 1;
+    g.wrongCount[aimed.id] = n;
+    const penalty = wrongPenalty(n);
+    g.combo = 0; g.stats.wrong += 1; g.score -= penalty;
+    ev.push({ type: 'wrong', heard: result.heard, penalty, word: aimed, attempt: n });
     return ev;
   }
   for (const h of result.hits) {

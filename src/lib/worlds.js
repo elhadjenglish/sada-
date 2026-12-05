@@ -1,7 +1,7 @@
 // Speaking Rush Worlds: stages built from the reviewed workbook (worldsContent.js), a stage game that reuses
 // Speaking Rush's judging and scoring, stars, unlocking and saved progress. Pure functions: everything is unit-tested.
 import { CONTENT } from './worldsContent.js';
-import { judge, multiplier, LIVES, HOLD_MS, SLOW_MS } from './rush.js';
+import { judge, multiplier, LIVES, HOLD_MS, SLOW_MS, wrongPenalty } from './rush.js';
 import { norm } from './text.js';
 
 export const WORLDS = CONTENT.worlds;
@@ -195,8 +195,7 @@ export function judgeStage(g, alts, conf = []) {
   return r;
 }
 
-/** Penalty for the nth wrong attempt on the same word: -30, then -15, then -5 each. */
-export const wrongPenalty = (n) => (n <= 1 ? 30 : n === 2 ? 15 : 5);
+export { wrongPenalty }; // shared by all modes (rush.js)
 
 /**
  * Applies a judged utterance (same points as Speaking Rush: 100 / 60, combo, earlier = more, gold x2).
