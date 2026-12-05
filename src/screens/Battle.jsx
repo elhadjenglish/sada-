@@ -6,6 +6,7 @@ import { battleApi } from '../lib/ai.js';
 import { Icon } from '../ui.jsx';
 import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS } from '../lib/battle.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+import { unclearText } from '../lib/rush.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, sizeCls } from '../components/RushField.jsx';
 const POLL_MS = 700;
 
@@ -227,7 +228,7 @@ export default function Battle({ onClose }) {
         addFx(null, 0.4, `Heard “${e.heard}” · −${e.penalty}`, 'wrong'); sfx('wrong');
         wiggle.current = { i: e.i, until: performance.now() + 420 };
         setShake(true); setTimeout(() => setShake(false), 380);
-      } else if (e.type === 'unclear') addFx(null, 0.4, 'Didn’t catch that', 'unclear');
+      } else if (e.type === 'unclear') addFx(null, 0.4, unclearText(e), 'unclear');
     }
   };
 

@@ -4,9 +4,10 @@ import { speakOnce } from '../lib/speech.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
 import { Icon } from '../ui.jsx';
 import {
-  newGame, tick, applySpeech, judge, summary, savedForRush, multiplier, loadRushStats, recordRush, saveRushStats, LIVES, SLOW_MS,
+  newGame, tick, applySpeech, judge, summary, savedForRush, multiplier, loadRushStats, recordRush, saveRushStats, LIVES, SLOW_MS, unclearText,
 } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+import SpeechCheck from './SpeechCheck.jsx';
 import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
 
 /* small sound effects (Web Audio, no files) */
@@ -98,7 +99,7 @@ export default function Rush({ onClose }) {
         wiggle.current = { id: e.word?.id, until: performance.now() + 420 };
         setShake(true); setTimeout(() => setShake(false), 380); sfx('wrong');
       } else if (e.type === 'unclear') {
-        addFx(null, 'Didn’t catch that, try again', 'unclear');
+        addFx(null, unclearText(e), 'unclear');
       } else if (e.type === 'lost') {
         addFx({ ...e.word, y: 1 }, `Missed “${e.word.word}”`, 'lost'); sfx('lost');
       } else if (e.type === 'wave') {
@@ -216,6 +217,8 @@ export default function Rush({ onClose }) {
   const quit = () => { clearTimeout(restartT.current); voice.current?.stop(); onClose(); };
 
   /* ---------- screens ---------- */
+  if (phase === 'check') return <SpeechCheck onClose={() => setPhase('intro')} />;
+
   if (phase === 'intro') {
     return (
       <div className="rush rush-intro" role="dialog" aria-label="Speaking Rush">
@@ -241,6 +244,7 @@ export default function Rush({ onClose }) {
           <p className="error">Speech recognition isn’t available here. Play in the Sada Android app or in Chrome.</p>
         )}
         <p className="fine">Uses your phone’s speech recognition (free). Your voice is handled by the phone’s speech service, not stored by Sada.</p>
+        {support && <button className="rush-check-link" onClick={() => setPhase('check')}>Speech check: how well does this phone understand you?</button>}
       </div>
     );
   }

@@ -89,10 +89,10 @@ export function replayDuel(schedule, log, upTo = Infinity) {
   for (const u of log) {
     const targets = activeAt(schedule, u.t, cleared);
     const r = judge(targets.map((w) => ({ id: w.i, word: w.word })), u.alts, u.conf || []);
-    if (r.outcome === 'unclear') { unclear += 1; events.push({ t: u.t, type: 'unclear' }); continue; }
+    if (r.outcome === 'unclear') { unclear += 1; events.push({ t: u.t, type: 'unclear', heard: r.heard, reason: r.reason }); continue; }
     if (r.outcome === 'wrong') {
-      // aimed at the word closest to the ground at that moment (ties: the earlier word)
-      const aimed = targets.reduce((a, w) => (!a || (u.t - w.at) / w.fallMs > (u.t - a.at) / a.fallMs ? w : a), null);
+      // aimed at the word it sounds like (pen / Ben), otherwise the one closest to the ground (ties: the earlier word)
+      const aimed = (r.aim != null && targets.find((w) => w.i === r.aim)) || targets.reduce((a, w) => (!a || (u.t - w.at) / w.fallMs > (u.t - a.at) / a.fallMs ? w : a), null);
       if (!aimed) { unclear += 1; events.push({ t: u.t, type: 'unclear' }); continue; }
       const n = (wrongCount[aimed.i] || 0) + 1;
       wrongCount[aimed.i] = n;

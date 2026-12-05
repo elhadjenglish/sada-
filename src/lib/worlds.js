@@ -181,18 +181,11 @@ export function tickStage(g, dt, { hold = false } = {}) {
  */
 export function judgeStage(g, alts, conf = []) {
   const targets = targetsOf(g).map((w) => ({ id: w.id, word: w.word, accept: w.item.accept }));
-  const r = judge(targets, alts, conf);
-  if (r.outcome === 'hit' || r.outcome === 'unclear') return r;
-  const top = norm((alts || [])[0] || '').split(' ');
-  for (const d of g.words.filter((w) => w.decoy)) {
-    const forms = [norm(d.word), ...(d.accept || []).map(norm)];
-    if (!forms.some((f) => top.includes(f))) continue;
+  const rivals = g.words.filter((w) => w.decoy).map((d) => {
     const t = g.words.find((w) => w.id === d.of);
-    if (!t) continue;
-    if (t.item.twin.ifOtherHeard === 'close') return { outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: 'twin', heardAs: d.word }], heard: r.heard };
-    return { outcome: 'wrong', hits: [], heard: r.heard, twinOf: t.id };
-  }
-  return r;
+    return { word: d.word, accept: d.accept, of: d.of, ifOtherHeard: t?.item.twin?.ifOtherHeard === 'close' ? 'close' : 'wrong' };
+  });
+  return judge(targets, alts, conf, { rivals });
 }
 
 export { wrongPenalty }; // shared by all modes (rush.js)
@@ -210,10 +203,10 @@ export function applyStage(g, r, utteranceId) {
     if (g.seen.has(utteranceId)) return ev;
     g.seen.add(utteranceId);
   }
-  if (r.outcome === 'unclear') { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: r.heard }); return ev; }
+  if (r.outcome === 'unclear') { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: r.heard, reason: r.reason }); return ev; }
   if (r.outcome === 'wrong') {
     const targets = targetsOf(g);
-    const aimed = (r.twinOf && targets.find((w) => w.id === r.twinOf)) || [...targets].sort((a, b) => b.y - a.y)[0];
+    const aimed = (r.twinOf && targets.find((w) => w.id === r.twinOf)) || (r.aim != null && targets.find((w) => w.id === r.aim)) || [...targets].sort((a, b) => b.y - a.y)[0];
     if (!aimed) { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: r.heard }); return ev; }
     const key = aimed.item.key;
     const n = (g.wrongCount[key] || 0) + 1;

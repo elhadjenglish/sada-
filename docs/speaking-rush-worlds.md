@@ -67,3 +67,5 @@ Shared component `src/components/RushField.jsx` (geometry in `src/lib/rushField.
 Next: back to the map, the token travels along the path to the next open stage while the map scrolls with it,
 the path fills in, the node unlocks, then its card opens. The game starts only on Start. Taps are ignored during
 the transition; with reduced motion the map jumps and the card opens at once.
+
+Speech recognition and judging (all modes): see [SPEECH_RECOGNITION.md](SPEECH_RECOGNITION.md).

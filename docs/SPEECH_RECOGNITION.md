@@ -1,0 +1,113 @@
+# Speaking Rush: speech recognition and pronunciation judging
+
+One recognition pipeline and one judge are used by every Speaking Rush mode: Free Play, all 30 Worlds stages
+(Learn, Sound, Twins, Recall, Phrases, Review, Speed, Boss) and Duel (phones and the server replay).
+(The "say it aloud" card in Practice is a different feature and was not changed.)
+
+```
+microphone -> phone recogniser (Android SpeechRecognizer / Chrome Web Speech)       no target hints, en-US, 5 guesses
+           -> session gate (src/lib/rushVoice.js)                                   one session at a time, stale/duplicate events dropped, watchdog
+           -> judge (src/lib/pronounce.js, via judge() in rush.js)                  phonemes + practised contrasts + evidence
+           -> game rules (rush.js applySpeech / worlds.js applyStage / battle.js replayDuel)   unchanged scoring
+```
+
+## Root causes found (December 2026 audit)
+
+Judging (all modes; reproduced in `tests/recognition.test.mjs` and the benchmark):
+1. **Digits were Wrong.** Recognisers write numbers as digits: "3" for *three*, "5", "7", "1000", "6th". These are game words; each cost −30.
+2. **Homophones and spelling variants were only Close or Wrong**: "Penn" for *pen*, "T" for *tea* (Free Play), "I am hungry" for *I'm hungry*, "come for table".
+3. **Any match among the 5 guesses was accepted**, even behind an unrelated first guess ("banana, …, street" for *street*): false acceptance.
+4. **One unreliable guess was treated as proof of a mistake.** For short isolated words the recogniser often returns a single unconfident guess, frequently a name ("Ben", "Matt", "Kevin"). It cost −30, although text alone can't show what was said.
+5. **Unknown confidence = full confidence.** Android often returns no usable confidence; then every non-match was Wrong. Fillers ("um", "hmm") were Wrong.
+6. **Plurals** added by the recogniser ("vegetables", "environments") were Wrong.
+
+Pipeline:
+7. **Stale and duplicate events.** Native events carried no session id and one SpeechRecognizer object was reused, so a late callback of a cancelled session (or an error after a result) could be taken as the answer to the next word.
+8. **No timeout.** A recogniser that never answered left the game waiting ("Checking…") with no recovery.
+
+Not a cause: the recogniser is NOT given the target words as hints (checked in `RushListener.kt` and `rushVoice.js`).
+
+The deeper limit: the phone recogniser returns **words, not sounds**. When it hears an unaspirated /p/ (very common for Arabic speakers, and exactly what the P/B stages teach) it writes "bull"; when it has little context it picks a frequent word or a name. Text cannot always separate "the learner said B" from "the recogniser guessed". The new judge therefore uses all the evidence it has and only penalises when the evidence is strong.
+
+## How the new judge decides
+
+Every guess is converted to phonemes (`src/lib/lexicon.js`: hand-checked pronunciations for all 241 game words plus
+typical recogniser substitutes; numbers, contractions and plural/-ed/-ing forms are derived; anything else uses
+letter-to-sound rules and is never trusted to prove a match) and aligned with the target:
+
+| Relation | Example | Verdict |
+|---|---|---|
+| same sounds | pen / "Penn", three / "3", I'm hungry / "I am hungry" | Perfect (Close if the recogniser says it is unsure, < 0.5) |
+| one vowel off, or plural -s | ship / "sheep", vegetable / "vegetables" | Close |
+| phrase with a little word cut off | "proud of you" for *I'm proud of you* | Close |
+| target is a lower guess, top guess is a similar word | "Ben, pen" | Close |
+| target is a lower guess behind an unrelated word | "banana, …, street" | not accepted |
+| practised contrast (P/B, V/F, TH) or the twin, strong evidence | "bull, Bull, bowl" (several guesses agree) or confidence ≥ 0.7 | Wrong |
+| same, weak evidence | a single "bull" with no confidence | Not sure: no points, no penalty, "say it again" |
+| unrelated word, strong evidence | "hello, Hello" (two guesses agree) or confident (≥ 0.75 for words of ≤ 3 sounds, ≥ 0.4 otherwise) | Wrong |
+| unrelated word, weak evidence / a name | "Kevin" | Not sure |
+| nothing, filler, very low confidence (< 0.4) | "", "um" | Not sure |
+
+Twins keep the workbook rule per pair (Wrong, or Close for leave/leaf-type pairs). A Wrong answer is counted against
+the word it sounds like (*pen* for "Ben"), otherwise the word closest to the ground, in all modes.
+Recogniser errors (network, audio, server, timeout, busy, permission) are never pronunciation mistakes: they never
+reach the judge.
+
+## Engines considered
+
+| Option | Decision | Why |
+|---|---|---|
+| Android SpeechRecognizer / Chrome Web Speech, no hints (current) | **kept** | free, on every phone, open vocabulary (needed for Free Play with the learner's own words), already tested on the device |
+| Same, with target hints (`EXTRA_BIASING_STRINGS`, Android 13+) | rejected | pushes the recogniser towards the expected word: more acceptance, less truth |
+| `EXTRA_PREFER_OFFLINE` / on-device recogniser only | not now | removes the network dependency but quality for single words varies per phone; can be measured with the Speech check before switching |
+| sherpa-onnx keyword spotter already in the APK (3.3M model) as a forced choice target vs twin | rejected for now | the microphone is held by SpeechRecognizer (two recorders at once are unreliable on Android); keyword spotting is weakest on one-syllable words; it can't be validated without recordings |
+| Phoneme-recognition model on the phone (audio -> phonemes, true pronunciation scoring) | **the real next step, needs approval** | the only option that judges sounds instead of words; adds a model of tens of MB to the APK and native audio capture; worth it only if the Speech check shows text judging is not enough |
+| Cloud pronunciation-assessment APIs | not proposed | paid, external, needs keys |
+
+## Measured comparison (SIMULATED recogniser output)
+
+`node scripts/recognition-benchmark.mjs` on `tests/fixtures/recognition-corpus.mjs` (95 cases: P/B, V/F, TH, short
+words, similar words, phrases, digits, homophones, names, unrelated words, noise, and 4 cases that no text rule can
+get right). These numbers check the logic on known inputs; they are NOT real-world accuracy.
+
+| | Before | After |
+|---|---|---|
+| Correct speech that scores | 89.1% | 96.4% |
+| Correct speech punished (Wrong) | 10.9% | 3.6% |
+| Wrong speech that scores (false acceptance) | 14.8% | 0% |
+| Wrong speech caught | 85.2% | 92.6% |
+| Twins: right decision | 89.3% | 92.9% |
+| Short words: right decision | 90.4% | 92.3% |
+| Unverifiable single guess punished | 100% | 0% |
+| Noise punished | 33.3% | 0% |
+
+The remaining errors are the designed-in limits: correct speech the recogniser confidently writes as the twin is
+still Wrong, and a real mistake that comes back as one unconfident guess is now "not sure" instead of Wrong.
+
+## Real-speech measurement: the Speech check
+
+Free Play intro -> "Speech check". 30 cards (P/B, V/F, TH twins, short words, ship/seat, two phrases, two long words,
+and 6 cards where you say the twin or another word ON PURPOSE). For every card the phone's raw output (5 guesses,
+confidence, waiting time) is stored on the phone and judged by the current judge and by the judge as it was before
+(`src/lib/judgeLegacy.js`, frozen). "Copy all results" gives a JSON with every raw result.
+
+### Device test plan (Infinix Hot 40 Pro, Android 13)
+
+1. Install the new APK. Quiet room, phone ~30 cm away, normal speaking volume.
+2. Speech check with **Phone microphone**. Then again with the **earbuds** connected (choose "Earbuds").
+3. Once more on mobile data and once on Wi-Fi (the phone's recogniser may use the network).
+4. Copy all results and send them. Expected: "Said the other word → scored" stays near 0%; "Said right → Wrong" lower than "Before".
+5. Play Worlds 1 stage 5 (Twins P/B) and Free Play normally. Watch for: "Not sure… say it again" appearing too often
+   (it should be occasional), any Wrong after a cough or silence (should never happen), the game freezing on "Checking…"
+   (it should recover within 6 seconds).
+6. Difficult pairs to say on purpose in the games: pull/bull, pack/back, pin/bin, van/fan, view/few, three/tree,
+   thank/tank, thick/sick. Expected: saying the twin clearly is Wrong; saying the target clearly is Perfect.
+
+## Files
+
+- `src/lib/pronounce.js` the judge · `src/lib/lexicon.js` pronunciations · `src/lib/judgeLegacy.js` frozen old judge
+- `src/lib/rushVoice.js` sessions, stale/duplicate filtering, watchdog
+- `src/lib/speechCheck.js` metrics + Speech check card list · `src/screens/SpeechCheck.jsx` the on-phone check
+- `android-poc/.../RushListener.kt` one recogniser per session, events stamped with the session id
+- `android-poc/.../WebActivity.kt` `rushStartSession(sid)` (the old `rushStart()` is kept)
+- tests: `tests/recognition.test.mjs`, `tests/fixtures/recognition-corpus.mjs`, `scripts/recognition-benchmark.mjs`

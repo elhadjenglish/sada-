@@ -40,6 +40,12 @@ class WebActivity : Activity() {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private val host = "appassets.androidplatform.net"
+    private val rush by lazy { RushListener(this) { emitRush(it) } }
+
+    /** Sends a Speaking Rush event to the page. */
+    private fun emitRush(o: JSONObject) {
+        runOnUiThread { if (!isDestroyed) web.evaluateJavascript("window.__sadaRush && window.__sadaRush(" + o.toString() + ")", null) }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -125,6 +131,12 @@ class WebActivity : Activity() {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 13) { // Speaking Rush asked for the microphone
+            val ok = grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED
+            emitRush(JSONObject().put("type", "permission").put("granted", ok))
+            if (!ok && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) showMicSettingsDialog()
+            return
+        }
         if (requestCode == 12) { // the web page asked for the microphone
             val r = pendingWebRequest
             pendingWebRequest = null
@@ -379,6 +391,43 @@ class WebActivity : Activity() {
         }
         @JavascriptInterface fun cancel() { runOnUiThread { serviceAction(SadaService.ACTION_CANCEL) } }
         @JavascriptInterface fun speak(text: String) { runOnUiThread { speakNow(text) } }
+        // ---- Speaking Rush ----
+        @JavascriptInterface fun rushAvailable(): Boolean = rush.available()
+        @JavascriptInterface fun rushStart() {
+            runOnUiThread {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 13)
+                } else rush.start()
+            }
+        }
+        /** Same as rushStart, for one numbered session: every event of it comes back with this sid. */
+        @JavascriptInterface fun rushStartSession(sid: Int) {
+            runOnUiThread {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 13)
+                } else rush.start(sid)
+            }
+        }
+        @JavascriptInterface fun rushStop() { runOnUiThread { rush.stop() } }
+        @JavascriptInterface fun drainCaptures(): String = NativeApp.drainCaptures(this@WebActivity)
+        @JavascriptInterface fun addCaptureTile() {
+            runOnUiThread {
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        val sbm = getSystemService(android.app.StatusBarManager::class.java)
+                        sbm.requestAddTileService(android.content.ComponentName(this@WebActivity, CaptureTile::class.java), "Sada Capture",
+                            android.graphics.drawable.Icon.createWithResource(this@WebActivity, R.drawable.ic_capture), { it.run() }, { })
+                    }
+                } catch (_: Throwable) {}
+            }
+        }
+        @JavascriptInterface fun applyWallpaper(target: String, base64: String, name: String) {
+            Thread {
+                val (ok, msg) = WallpaperHelper.apply(applicationContext, target, base64, name)
+                val js = "window.__sadaWallpaperDone(${ok},${JSONObject.quote(msg)})"
+                runOnUiThread { if (!isDestroyed) web.evaluateJavascript(js, null) }
+            }.start()
+        }
         @JavascriptInterface fun pickAudio() {
             runOnUiThread {
                 val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("audio/*")
@@ -419,7 +468,11 @@ class WebActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { moveTaskToBack(true) }
 
+    // The game never listens in the background.
+    override fun onPause() { rush.stop(); super.onPause() }
+
     override fun onDestroy() {
+        rush.release()
         tts?.shutdown()
         web.removeJavascriptInterface("SadaNative")
         web.destroy()

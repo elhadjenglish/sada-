@@ -335,3 +335,25 @@ test('server: progressive penalties in the official result, identical on both ph
     assert.equal(endA.end.winner, 'opp');
   } finally { restoreClock(); }
 });
+
+test('server: the official replay uses the new judge (unsure guesses free, agreeing guesses Wrong, digits right)', async () => {
+  const { a, b, sched, len } = await startMatch();
+  try {
+    const w = sched[0];
+    a.log = [
+      { t: w.at + 100, alts: ['Kevin'], conf: [] },                 // one unconfident name: not sure, no penalty
+      { t: w.at + 400, alts: ['hello', 'hollow'], conf: [] },        // two guesses agree it wasn't the word: Wrong
+      { t: w.at + 700, alts: [w.word.toUpperCase()], conf: [0.9] },  // the word
+    ];
+    b.log = [{ t: w.at + 100, alts: ['um'], conf: [0.6] }];          // a filler: nothing
+    await play(len + 2000, [a, b]);
+    await poll(a, { log: a.log, final: true });
+    const endB = await poll(b, { log: b.log, final: true });
+    const endA = await poll(a);
+    assert.equal(endA.end.me.wrong, 1); assert.equal(endA.end.me.perfect, 1);
+    assert.equal(endB.end.me.wrong, 0); assert.equal(endB.end.me.score, 0);
+    const local = replayDuel(sched, a.log); // what A's phone computed during the match
+    assert.equal(endA.end.me.score, local.score);
+    assert.deepEqual(endA.end.me, endB.end.opp);
+  } finally { restoreClock(); }
+});

@@ -708,3 +708,25 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
   .rush.shake .rush-field::after { animation: rush-fade .42s linear !important; }
 }
 @keyframes rush-fade { 0% { opacity: 0; } 10% { opacity: 1; } 75% { opacity: 1; } 100% { opacity: 0; } }
+
+/* ---------------- Speech check (src/screens/SpeechCheck.jsx) */
+.rush-check-link { margin-top: 6px; background: none; border: 0; color: rgba(255,255,255,.7); font-size: 13px; text-decoration: underline; text-underline-offset: 3px; }
+.scheck .scheck-mic { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.scheck .chip { background: rgba(255,255,255,.08); color: #fff; border-color: rgba(255,255,255,.3); }
+.scheck .chip.on { background: #fff; color: #1a1033; border-color: #fff; }
+.scheck-n { margin: 0; color: rgba(255,255,255,.6); font-size: 13px; }
+.scheck-hint { margin: 0; padding: 8px 12px; border-radius: 12px; background: rgba(255,209,102,.14); color: #FFE39A; font-size: 14px; text-align: center; }
+.scheck-word { margin: 6px 0; font-family: var(--display); font-weight: 800; font-size: clamp(38px, 12vw, 56px); color: #fff; text-align: center; overflow-wrap: anywhere; }
+.scheck-state { display: flex; align-items: center; gap: 8px; margin: 0; color: rgba(255,255,255,.75); font-weight: 700; }
+.scheck-state i { width: 12px; height: 12px; border-radius: 50%; background: rgba(255,255,255,.35); }
+.scheck-state.listening i, .scheck-state.hearing i { background: #6EE7B7; box-shadow: 0 0 0 4px rgba(110,231,183,.25); }
+.scheck-state.thinking i { background: #FFD166; }
+.scheck-last { margin: 0; min-height: 22px; color: #fff; text-align: center; font-size: 15px; }
+.scheck-last span { color: rgba(255,255,255,.55); font-size: 13px; }
+.scheck-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.scheck .btn.ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
+.scheck-table { width: 100%; max-width: 420px; border-collapse: collapse; color: #fff; font-size: 14px; }
+.scheck-table th, .scheck-table td { padding: 7px 6px; border-bottom: 1px solid rgba(255,255,255,.12); text-align: right; }
+.scheck-table th:first-child, .scheck-table td:first-child { text-align: left; color: rgba(255,255,255,.8); }
+.scheck-table th { color: rgba(255,255,255,.6); font-weight: 700; font-size: 12px; }
+.rush-fx.unclear { white-space: normal; max-width: 84%; text-align: center; } /* "not sure" can be long: wrap, never overflow */

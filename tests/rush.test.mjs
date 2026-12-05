@@ -14,7 +14,9 @@ test('perfect only when the word is the recogniser’s first guess', () => {
 });
 
 test('second guess, low confidence and sound-alike words are only "good"', () => {
-  assert.equal(judge(T('bed'), ['bad', 'bed'], [0.8, 0.1]).hits[0].note, 'second');
+  // "bad" for "bed": the top guess differs by one vowel only, so it is Close (it used to be noted as "second")
+  assert.equal(judge(T('bed'), ['bad', 'bed'], [0.8, 0.1]).hits[0].grade, 'good');
+  assert.equal(judge(T('pen'), ['Ben', 'pen'], [0.8, 0.1]).hits[0].note, 'second');
   assert.equal(judge(T('pen'), ['pen'], [0.3]).hits[0].grade, 'good');
   const ship = judge(T('ship'), ['sheep'], [0.9]);
   assert.equal(ship.outcome, 'hit'); assert.equal(ship.hits[0].grade, 'good'); assert.equal(ship.hits[0].note, 'close');

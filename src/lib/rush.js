@@ -1,5 +1,5 @@
 // Sada Speaking Rush: game rules, word choice and pronunciation judging. Pure functions (no DOM), so it is all unit-tested.
-import { norm, levenshtein } from './text.js';
+import { evaluate } from './pronounce.js';
 
 /* ------------------------------------------------------------------ words */
 
@@ -54,44 +54,20 @@ export function soundKey(word) {
   return (first + rest).replace(/(.)\1+/g, '$1');
 }
 
-const tokens = (t) => norm(t).split(' ').filter(Boolean);
-const known = (c) => typeof c === 'number' && Number.isFinite(c) && c > 0;
-
 /**
- * Judges what the speech recogniser heard against the words on screen.
- * The recogniser is NOT biased towards the targets, so an exact match is real evidence the word was said clearly.
- *   perfect: the target is the recogniser's first guess (and it was not unsure)
- *   good:    the target was among its other guesses, or it was unsure, or it heard a word that sounds almost the same
- *            (e.g. "sheep" for "ship": close, but the vowel is off)
- *   wrong:   it clearly heard other words            -> small penalty
- *   unclear: nothing usable / it was too unsure      -> no penalty (could be noise or a technical problem)
+ * Judges what the speech recogniser heard against the words on screen. Shared by Free Play, Worlds and Duel
+ * (phones and server). See pronounce.js for how: phonemes, practised contrasts, and evidence from all guesses.
+ *   hit (perfect / good), wrong (strong evidence of another word: penalty), unclear (no penalty: say it again)
  */
-export function judge(targets, alts, conf = []) {
-  const list = (alts || []).map((a) => tokens(a)).filter((t) => t.length);
-  const heard = (alts || [])[0] ? String(alts[0]).trim() : '';
-  if (!list.length || !tokens(alts[0]).length) return { outcome: 'unclear', hits: [], heard };
-  const topConf = known(conf[0]) ? conf[0] : null;
-  const hits = [];
-  for (const t of targets) {
-    const want = norm(t.word);
-    if (!want) continue;
-    // t.accept (optional): other spellings the recogniser may write for the same spoken word (week / weak)
-    const forms = [want, ...(t.accept || []).map(norm).filter(Boolean)];
-    const hasForm = (toks, f) => (f.includes(' ') ? norm(toks.join(' ')).includes(f) : toks.includes(f));
-    const has = (toks) => forms.some((f) => hasForm(toks, f));
-    if (has(list[0])) {
-      hits.push({ id: t.id, grade: topConf !== null && topConf < 0.5 ? 'good' : 'perfect', note: topConf !== null && topConf < 0.5 ? 'unsure' : '' });
-      continue;
-    }
-    const other = list.slice(1).findIndex(has);
-    if (other >= 0) { hits.push({ id: t.id, grade: 'good', note: 'second', heardAs: list[0].join(' ') }); continue; }
-    const key = soundKey(want);
-    const close = list[0].find((h) => key && soundKey(h) === key && levenshtein(h, want) <= 2);
-    if (close) hits.push({ id: t.id, grade: 'good', note: 'close', heardAs: close });
-  }
-  if (hits.length) return { outcome: 'hit', hits, heard };
-  if (topConf !== null && topConf < 0.4) return { outcome: 'unclear', hits: [], heard };
-  return { outcome: 'wrong', hits: [], heard };
+export function judge(targets, alts, conf = [], opts = {}) {
+  return evaluate(targets, alts, conf, opts);
+}
+
+/** What to show when an answer was not judged (no points, no penalty). */
+export function unclearText(e) {
+  const h = String(e?.heard || '').trim();
+  if (!h || e?.reason === 'nothing' || e?.reason === 'filler') return 'Didn’t catch that, try again';
+  return `“${h.length > 16 ? `${h.slice(0, 15)}…` : h}”? Not sure. Say it again`;
 }
 
 /** Error from the recogniser -> how the game treats it. Only 'permission' and 'technical' streaks pause the game; none cost points. */
@@ -233,9 +209,10 @@ export function applySpeech(g, result, utteranceId) {
     if (g.seen.has(utteranceId)) return ev;
     g.seen.add(utteranceId);
   }
-  if (result.outcome === 'unclear') { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: result.heard }); return ev; }
+  if (result.outcome === 'unclear') { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: result.heard, reason: result.reason }); return ev; }
   if (result.outcome === 'wrong') {
-    const aimed = aimedWord(g.words);
+    // the word the answer was meant for: the one it sounds like (pen / Ben), otherwise the one closest to the ground
+    const aimed = (result.aim != null && g.words.find((w) => w.id === result.aim)) || aimedWord(g.words);
     if (!aimed) { g.stats.unclear += 1; ev.push({ type: 'unclear', heard: result.heard }); return ev; } // nothing to answer
     g.wrongCount ||= {};
     const n = (g.wrongCount[aimed.id] || 0) + 1;

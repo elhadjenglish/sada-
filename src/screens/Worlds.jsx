@@ -3,7 +3,7 @@ import { logActivity } from '../lib/store.js';
 import { speakOnce } from '../lib/speech.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
 import { Icon } from '../ui.jsx';
-import { LIVES, SLOW_MS } from '../lib/rush.js';
+import { LIVES, SLOW_MS, unclearText } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
 import {
@@ -394,7 +394,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
         addFx(null, e.twin ? `That was its twin “${e.heard}” · −${e.penalty}` : `Heard “${e.heard}” · −${e.penalty}`, 'wrong');
         setShake(true); setTimeout(() => setShake(false), 380); sfx('wrong');
         if (e.twin) flashTip(game.current?.words.find((x) => !x.decoy)?.item);
-      } else if (e.type === 'unclear') addFx(null, 'Didn’t catch that, try again', 'unclear');
+      } else if (e.type === 'unclear') addFx(null, unclearText(e), 'unclear');
       else if (e.type === 'lost') { addFx({ ...e.word, y: 1 }, `Missed “${e.word.item.say}”`, 'lost'); sfx('lost'); flashTip(e.word.item); }
       else if (e.type === 'done' || e.type === 'over') finish();
     }

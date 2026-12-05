@@ -1,10 +1,19 @@
 // Speech input for Speaking Rush. On the Android app: the phone's own recogniser through the native bridge.
 // In a browser: the Web Speech API (Chrome). Both report the same events:
-//   ready | speech | endspeech | level {v} | partial {text} | result {alts, conf} | error {kind} | permission {granted}
+//   ready | speech | endspeech | level {v} | partial {text} | result {alts, conf, latencyMs} | error {kind} | permission {granted}
+//
+// Sessions: every start() opens a new numbered session and closes the previous one. Only the open session's events
+// reach the game, and each session ends with exactly ONE final event (result or error). So:
+//   - a late result or error from an earlier session (stale) is dropped,
+//   - a second final event of the same session (duplicate callback) is dropped,
+//   - a recogniser that never answers is ended by a watchdog as a technical problem (never a pronunciation mistake).
 import { classifyNativeError, classifyWebError } from './rush.js';
 
 const N = typeof window !== 'undefined' ? window.SadaNative : null;
 const SR = typeof window !== 'undefined' ? window.SpeechRecognition || window.webkitSpeechRecognition : null;
+
+export const WATCHDOG_MS = 12000;       // a session with no final answer after this long is ended
+export const AFTER_SPEECH_MS = 6000;    // ... or this long after the speaker stopped
 
 export function rushVoiceSupport() {
   if (N && typeof N.rushStart === 'function') {
@@ -13,46 +22,97 @@ export function rushVoiceSupport() {
   return SR ? 'web' : null;
 }
 
+/**
+ * Session bookkeeping shared by both engines (exported for tests).
+ * deliver(sid, e): pass an engine event; returns true if it was forwarded to the game.
+ */
+export function createSessionGate(onEvent, { now = () => Date.now(), setT = setTimeout, clearT = clearTimeout, onTimeout = () => {} } = {}) {
+  let sid = 0;
+  let open = 0;
+  let timer = null;
+  let t0 = 0, tEnd = 0;
+  const arm = (ms) => {
+    clearT(timer);
+    const mine = open;
+    timer = setT(() => {
+      if (open !== mine || !mine) return;
+      open = 0;
+      onTimeout();
+      onEvent({ type: 'error', kind: 'technical', code: 'timeout', session: mine });
+    }, ms);
+  };
+  return {
+    begin() { sid += 1; open = sid; t0 = now(); tEnd = 0; arm(WATCHDOG_MS); return sid; },
+    end() { open = 0; clearT(timer); },
+    get open() { return open; },
+    deliver(from, e) {
+      if (!e || !e.type) return false;
+      if (e.type === 'permission') { onEvent(e); return true; } // not tied to a session
+      if (!open || (from != null && from !== open)) return false; // stale or already finished
+      if (e.type === 'endspeech') { tEnd = now(); arm(AFTER_SPEECH_MS); }
+      if (e.type === 'result' || e.type === 'error') {
+        const s = open;
+        open = 0; clearT(timer);
+        if (e.type === 'result') onEvent({ ...e, session: s, latencyMs: now() - (tEnd || t0) });
+        else onEvent({ ...e, session: s });
+        return true;
+      }
+      onEvent({ ...e, session: open });
+      return true;
+    },
+  };
+}
+
 export function createRushVoice(onEvent) {
   const kind = rushVoiceSupport();
   if (kind === 'native') {
-    window.__sadaRush = (e) => {
+    const stopNative = () => { try { N.rushStop(); } catch {} };
+    const gate = createSessionGate(onEvent, { onTimeout: stopNative });
+    const withSid = typeof N.rushStartSession === 'function'; // newer app: every native event carries its session
+    const handler = (e) => {
       if (!e || !e.type) return;
-      if (e.type === 'error') onEvent({ type: 'error', kind: classifyNativeError(e.code), code: e.code });
-      else onEvent(e);
+      const ev = e.type === 'error' ? { type: 'error', kind: classifyNativeError(e.code), code: e.code } : e;
+      gate.deliver(withSid && e.sid != null ? e.sid : null, ev);
     };
+    window.__sadaRush = handler;
     return {
       kind,
-      start: () => N.rushStart(),
-      stop: () => N.rushStop(),
-      destroy: () => { try { N.rushStop(); } catch {} window.__sadaRush = null; },
+      start: () => {
+        window.__sadaRush = handler; // the screen that listens last receives the events (Speech check vs the game)
+        const s = gate.begin();
+        try { if (withSid) N.rushStartSession(s); else N.rushStart(); } catch { gate.deliver(s, { type: 'error', kind: 'busy', code: 'start' }); }
+      },
+      stop: () => { gate.end(); stopNative(); },
+      destroy: () => { gate.end(); stopNative(); if (window.__sadaRush === handler) window.__sadaRush = null; },
     };
   }
   if (kind === 'web') {
     let rec = null;
+    const abort = () => { const r = rec; rec = null; try { r?.abort(); } catch {} };
+    const gate = createSessionGate(onEvent, { onTimeout: abort });
     const start = () => {
+      abort(); // never two sessions at once
+      const s = gate.begin();
       const me = new SR();
       rec = me;
-      let done = false;
       me.lang = 'en-US'; me.continuous = false; me.interimResults = true; me.maxAlternatives = 5;
-      me.onstart = () => rec === me && onEvent({ type: 'ready' });
-      me.onspeechstart = () => rec === me && onEvent({ type: 'speech' });
-      me.onspeechend = () => rec === me && onEvent({ type: 'endspeech' });
+      const send = (e) => gate.deliver(s, e);
+      me.onstart = () => send({ type: 'ready' });
+      me.onspeechstart = () => send({ type: 'speech' });
+      me.onspeechend = () => send({ type: 'endspeech' });
       me.onresult = (e) => {
-        if (rec !== me) return;
         const r = e.results[e.results.length - 1];
         if (!r) return;
-        if (!r.isFinal) { onEvent({ type: 'partial', text: r[0]?.transcript || '' }); return; }
-        done = true;
+        if (!r.isFinal) { send({ type: 'partial', text: r[0]?.transcript || '' }); return; }
         const alts = [], conf = [];
         for (let i = 0; i < r.length; i++) { alts.push(r[i].transcript); conf.push(r[i].confidence); }
-        onEvent({ type: 'result', alts, conf });
+        send({ type: 'result', alts, conf });
       };
-      me.onerror = (e) => { if (rec !== me) return; done = true; onEvent({ type: 'error', kind: classifyWebError(e.error), code: e.error }); };
-      me.onend = () => { if (rec === me && !done) onEvent({ type: 'error', kind: 'neutral', code: 'end' }); };
-      try { me.start(); } catch { onEvent({ type: 'error', kind: 'busy', code: 'start' }); }
+      me.onerror = (e) => send({ type: 'error', kind: classifyWebError(e.error), code: e.error });
+      me.onend = () => send({ type: 'error', kind: 'neutral', code: 'end' }); // ended without a result (ignored if one came)
+      try { me.start(); } catch { send({ type: 'error', kind: 'busy', code: 'start' }); }
     };
-    const stop = () => { const r = rec; rec = null; try { r?.abort(); } catch {} };
+    const stop = () => { gate.end(); abort(); };
     return { kind, start, stop, destroy: stop };
   }
   return { kind: null, start() {}, stop() {}, destroy() {} };
