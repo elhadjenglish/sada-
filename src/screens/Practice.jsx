@@ -9,6 +9,7 @@ import { Icon, Ar, Bi, Spinner, toast, DemoTag } from '../ui.jsx';
 import { ProgressBar } from './Today.jsx';
 import Rush from './Rush.jsx';
 import Battle from './Battle.jsx';
+import Worlds from './Worlds.jsx';
 import { loadRushStats } from '../lib/rush.js';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -26,6 +27,7 @@ export default function Practice({ go }) {
   const [rush, setRush] = useState(false);
   const targets = useMemo(() => pickTargets(s.words.filter((w) => w.kind !== 'phrase'), 6), [phase === 'start' ? s.words : null]); // eslint-disable-line
 
+  if (rush === 'worlds') return <Worlds onClose={() => setRush(false)} onFreePlay={() => setRush('solo')} onDuel={() => setRush('duel')} />;
   if (rush === 'duel') return <Battle onClose={() => setRush(false)} />;
   if (rush) return <Rush onClose={() => setRush(false)} />;
 
@@ -38,7 +40,7 @@ export default function Practice({ go }) {
           <p className="muted">There are no fixed lessons here. Catch a few words while listening, and Sada writes exercises around exactly those words.</p>
           <button className="btn primary" onClick={() => go('listen')}>Catch your first words</button>
         </div>
-        <RushEntry onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
+        <RushEntry onWorlds={() => setRush('worlds')} onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
       </div>
     );
   }
@@ -146,20 +148,21 @@ export default function Practice({ go }) {
         <button className="btn primary big" onClick={() => start(true)}>Start personal session</button>
         <button className="btn ghost wide" onClick={() => start(false)}>Quick drill (offline)</button>
       </section>
-      <RushEntry onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
+      <RushEntry onWorlds={() => setRush('worlds')} onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
       <p className="fine">Personal sessions mix meaning, context, gap-fill, sentence building, translation, explaining in your own words, and saying the word aloud. Open answers are judged by meaning, so there’s more than one right way to say it.</p>
     </div>
   );
 }
 
-function RushEntry({ onPlay, onDuel }) {
+function RushEntry({ onWorlds, onPlay, onDuel }) {
   const best = loadRushStats().best;
   return (
     <section className="card rush-card-entry">
       <p className="h3">Speaking Rush</p>
-      <p className="muted small">Words fall. Say them before they land. Your saved words and tricky English sounds{best ? ` · best ${best}` : ''}.</p>
+      <p className="muted small">Words fall. Say them before they land. Three worlds of everyday English and tricky sounds{best ? ` · free play best ${best}` : ''}.</p>
+      <button className="btn primary big wide" onClick={onWorlds}>Worlds</button>
       <div className="row" style={{ gap: 8 }}>
-        <button className="btn primary big grow" onClick={onPlay}>Play</button>
+        <button className="btn big grow rush-duel-btn" onClick={onPlay}>Free play</button>
         <button className="btn big grow rush-duel-btn" onClick={onDuel}>Duel a player</button>
       </div>
     </section>

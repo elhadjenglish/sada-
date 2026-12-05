@@ -75,8 +75,10 @@ export function judge(targets, alts, conf = []) {
   for (const t of targets) {
     const want = norm(t.word);
     if (!want) continue;
-    const wantParts = want.split(' ');
-    const has = (toks) => wantParts.length === 1 ? toks.includes(want) : norm(toks.join(' ')).includes(want);
+    // t.accept (optional): other spellings the recogniser may write for the same spoken word (week / weak)
+    const forms = [want, ...(t.accept || []).map(norm).filter(Boolean)];
+    const hasForm = (toks, f) => (f.includes(' ') ? norm(toks.join(' ')).includes(f) : toks.includes(f));
+    const has = (toks) => forms.some((f) => hasForm(toks, f));
     if (has(list[0])) {
       hits.push({ id: t.id, grade: topConf !== null && topConf < 0.5 ? 'good' : 'perfect', note: topConf !== null && topConf < 0.5 ? 'unsure' : '' });
       continue;
