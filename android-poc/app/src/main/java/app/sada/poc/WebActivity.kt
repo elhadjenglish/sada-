@@ -41,6 +41,13 @@ class WebActivity : Activity() {
     private var ttsReady = false
     private val host = "appassets.androidplatform.net"
     private val rush by lazy { RushListener(this) { emitRush(it) } }
+    private val speechPack by lazy { SpeechPack(this) { emitPack(it) } }
+    private val hub by lazy { RushHub(this, speechPack, rush) { emitRush(it) } }
+
+    /** Sends a speech-pack event (download progress, installed, failed) to the page. */
+    private fun emitPack(o: JSONObject) {
+        runOnUiThread { if (!isDestroyed) web.evaluateJavascript("window.__sadaPack && window.__sadaPack(" + o.toString() + ")", null) }
+    }
 
     /** Sends a Speaking Rush event to the page. */
     private fun emitRush(o: JSONObject) {
@@ -408,7 +415,28 @@ class WebActivity : Activity() {
                 } else rush.start(sid)
             }
         }
-        @JavascriptInterface fun rushStop() { runOnUiThread { rush.stop() } }
+        /**
+         * Newest form: one numbered session with options (JSON): candidates (word groups for the acoustic referee),
+         * engine ('auto' | 'android' | 'sada'), keep (Speech check: store the recording on the phone).
+         */
+        @JavascriptInterface fun rushStartSession2(sid: Int, opts: String?) {
+            runOnUiThread {
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 13)
+                } else hub.start(sid, opts)
+            }
+        }
+        /** Speech check: judge a stored recording again ('sada' or 'android' engine). */
+        @JavascriptInterface fun rushReplay(sid: Int, recId: String, engine: String, opts: String?) { runOnUiThread { hub.replay(sid, recId, engine, opts) } }
+        @JavascriptInterface fun rushDeleteRecordings() { hub.deleteRecordings() }
+        @JavascriptInterface fun rushStop() { runOnUiThread { hub.stop() } }
+        // ---- Sada speech pack (offline speech model, downloaded only when the learner asks) ----
+        @JavascriptInterface fun speechPackStatus(): String = speechPack.status().toString()
+        @JavascriptInterface fun speechPackDownload() { speechPack.download() }
+        @JavascriptInterface fun speechPackCancel() { speechPack.cancel() }
+        @JavascriptInterface fun speechPackDelete() { runOnUiThread { hub.stop(); speechPack.delete() } }
+        @JavascriptInterface fun speechPackSetEngine(engine: String) { speechPack.engine = engine }
+        @JavascriptInterface fun speechPackWarmUp() { hub.warmUp() }
         @JavascriptInterface fun drainCaptures(): String = NativeApp.drainCaptures(this@WebActivity)
         @JavascriptInterface fun addCaptureTile() {
             runOnUiThread {
@@ -469,9 +497,10 @@ class WebActivity : Activity() {
     override fun onBackPressed() { moveTaskToBack(true) }
 
     // The game never listens in the background.
-    override fun onPause() { rush.stop(); super.onPause() }
+    override fun onPause() { hub.stop(); super.onPause() }
 
     override fun onDestroy() {
+        hub.release()
         rush.release()
         tts?.shutdown()
         web.removeJavascriptInterface("SadaNative")

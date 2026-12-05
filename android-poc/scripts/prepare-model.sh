@@ -87,3 +87,54 @@ else
 fi
 echo "MODEL_DIR=$M" >> "${GITHUB_ENV:-/dev/null}"
 echo "KEYWORDS_FILE=$WORK/keywords.txt" >> "${GITHUB_ENV:-/dev/null}"
+
+echo "== Speaking Rush: acoustic referee words (keyword-model tokens for the game's words and their twins)"
+R="app/src/main/assets/rush"
+mkdir -p "$R"
+sherpa-onnx-cli text2token --tokens "$M/tokens.txt" --tokens-type bpe --bpe-model "$M/bpe.model" \
+  keywords/rush-input.txt "$WORK/rush.txt"
+rin=$(grep -cve '^\s*$' keywords/rush-input.txt); rout=$(grep -cve '^\s*$' "$WORK/rush.txt" || true)
+[ "$rin" = "$rout" ] || { echo "::error::Expected $rin referee words, got $rout"; exit 1; }
+python3 "$HERE/validate_keywords.py" "$WORK/rush.txt" "$M/tokens.txt" pull,bull,pen,ben,three,tree,van,fan
+cp "$WORK/rush.txt" "$R/keywords.txt"
+head -5 "$R/keywords.txt"
+echo "RUSH_KEYWORDS=$WORK/rush.txt" >> "${GITHUB_ENV:-/dev/null}"
+
+# The speech pack is NOT put in the APK: the phone downloads it once, when the learner taps Download.
+# The build downloads the same archive only to record its hashes (the phone accepts the download only if they match)
+# and to check that the model loads and decodes with this sherpa-onnx version.
+SP_NAME="sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8"
+SP_URL="https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/${SP_NAME}.tar.bz2"
+echo "== Speech pack: $SP_NAME"
+SPW="$WORK/speechpack"; mkdir -p "$SPW"
+if curl -fsSL --retry 3 -o "$SPW/pack.tar.bz2" "$SP_URL"; then
+  tar xjf "$SPW/pack.tar.bz2" -C "$SPW"
+  SPD="$SPW/$SP_NAME"
+  for f in model.int8.onnx tokens.txt; do [ -f "$SPD/$f" ] || { echo "::error::$f missing from $SP_NAME"; exit 1; }; done
+  ls -la "$SPD"
+  P="app/src/main/assets/speechpack"; mkdir -p "$P"
+  {
+    echo "id=parakeet-tdt-ctc-110m-en-int8"
+    echo "name=Parakeet TDT-CTC 110M English (int8)"
+    echo "url=$SP_URL"
+    echo "archiveSha256=$(sha256sum "$SPW/pack.tar.bz2" | cut -d' ' -f1)"
+    echo "archiveBytes=$(stat -c%s "$SPW/pack.tar.bz2")"
+    echo "files=model.int8.onnx,tokens.txt"
+    echo "modelType=nemo_ctc"
+    echo "modelFile=model.int8.onnx"
+    echo "tokensFile=tokens.txt"
+    for f in model.int8.onnx tokens.txt; do
+      echo "file.$f.sha256=$(sha256sum "$SPD/$f" | cut -d' ' -f1)"
+      echo "file.$f.bytes=$(stat -c%s "$SPD/$f")"
+    done
+  } > "$P/manifest.properties"
+  echo "-- speech pack manifest:"; cat "$P/manifest.properties"
+  echo "SPEECHPACK_DIR=$SPD" >> "${GITHUB_ENV:-/dev/null}"
+  echo "== Speech pack integration check (the model loads and decodes with sherpa-onnx ${SHERPA_VERSION})"
+  if ! python3 "$HERE/speechpack_check.py" "$SPD"; then
+    echo "::error::The speech pack model does not load/decode with sherpa-onnx ${SHERPA_VERSION}"; exit 1
+  fi
+else
+  echo "::warning::Could not download the speech pack to record its hashes: this APK will offer no speech pack (Speaking Rush uses the phone's recogniser)."
+  rm -rf app/src/main/assets/speechpack
+fi

@@ -47,9 +47,18 @@ android {
         jniLibs {
             useLegacyPackaging = true
         }
+        resources {
+            // commons-compress, commons-io and commons-lang3 all carry these: keep the build from failing on duplicates
+            excludes += ['META-INF/LICENSE*', 'META-INF/NOTICE*', 'META-INF/DEPENDENCIES']
+        }
     }
 }
 
 dependencies {
+    // Smart Capture: on-device text recognition (free, offline) and on-device English to Arabic translation (free).
+    implementation 'com.google.mlkit:text-recognition:16.0.1'
+    implementation 'com.google.mlkit:translate:17.0.3'
+    // Speaking Rush speech pack: unpacks the downloaded model archive (.tar.bz2) on the phone.
+    implementation 'org.apache.commons:commons-compress:1.26.1'
     testImplementation 'junit:junit:4.13.2'
 }

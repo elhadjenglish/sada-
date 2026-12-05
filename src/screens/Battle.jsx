@@ -6,6 +6,8 @@ import { battleApi } from '../lib/ai.js';
 import { Icon } from '../ui.jsx';
 import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS } from '../lib/battle.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+import { listenCandidates } from '../lib/pronounce.js';
+import { packWarmUp } from '../lib/speechPack.js';
 import { unclearText } from '../lib/rush.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, sizeCls } from '../components/RushField.jsx';
 const POLL_MS = 700;
@@ -201,11 +203,13 @@ export default function Battle({ onClose }) {
     if (phaseRef.current !== 'play' || cutRef.current || listening.current || !voice.current) return;
     listening.current = true;
     session.current += 1;
-    voice.current.start();
+    const tNow = mt();
+    const act = (sched.current || []).filter((w) => tNow >= w.at - 500 && tNow <= w.at + w.fallMs + GRACE_MS && !rep.current?.cleared?.has(w.i));
+    voice.current.start({ candidates: listenCandidates(act.map((w) => ({ id: w.i, word: w.word }))) });
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
 
-  const onResult = (alts, conf) => {
+  const onResult = (alts, conf, ac, snr) => {
     if (phaseRef.current !== 'play' || cutRef.current || !sched.current) return;
     if (answered.current === session.current) return; // a duplicate callback of the same listening session: ignored
     answered.current = session.current;
@@ -213,7 +217,10 @@ export default function Battle({ onClose }) {
     const prev = log.current[log.current.length - 1];
     if (prev && t - prev.t < MIN_GAP_MS) t = prev.t + MIN_GAP_MS;
     if (t < 0) return;
-    log.current = [...log.current, { t, alts: (alts || []).slice(0, 5).map((a) => String(a).slice(0, 80)), conf: (conf || []).slice(0, 5) }];
+    const entry = { t, alts: (alts || []).slice(0, 5).map((a) => String(a).slice(0, 80)), conf: (conf || []).slice(0, 5) };
+    if (Array.isArray(ac) && ac.length) entry.ac = ac.slice(0, 8); // the Sada engine's audio scores: the server replays them too
+    if (typeof snr === 'number') entry.snr = snr;
+    log.current = [...log.current, entry];
     persist();
     const before = rep.current?.events.length || 0;
     rep.current = replayDuel(sched.current, log.current, t);
@@ -238,7 +245,7 @@ export default function Battle({ onClose }) {
       case 'speech': speaking.current = true; speakingSince.current = Date.now(); setMic('hearing'); break;
       case 'endspeech': setMic('thinking'); break;
       case 'partial': setCaption({ text: e.text, live: true }); break;
-      case 'result': tech.current = 0; setMicTrouble(false); onResult(e.alts, e.conf); again(60); break;
+      case 'result': tech.current = 0; setMicTrouble(false); onResult(e.alts, e.conf, e.ac, e.snr); again(60); break;
       case 'permission': if (e.granted) again(100); else { setMicTrouble(true); again(2000); } break;
       case 'error':
         if (e.kind === 'neutral') again(60);
@@ -251,6 +258,7 @@ export default function Battle({ onClose }) {
 
   useEffect(() => {
     voice.current = createRushVoice((e) => onVoice(e));
+    packWarmUp(); // the offline speech engine (if installed) loads now, not on the first word
     const vis = () => { if (!document.hidden && phaseRef.current === 'play') again(200); };
     document.addEventListener('visibilitychange', vis);
     return () => {

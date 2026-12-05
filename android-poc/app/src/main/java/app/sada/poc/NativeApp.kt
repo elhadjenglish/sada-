@@ -20,6 +20,21 @@ object NativeApp {
         try { eventsFile(ctx).appendText(o.toString() + "\n") } catch (_: Exception) {}
     }
 
+    private fun captureFile(ctx: Context) = File(ctx.filesDir, "web-captures.jsonl")
+
+    /** Words captured from other apps wait here until the Sada screen is open and saves them into the Words list. */
+    @Synchronized fun pushCapture(ctx: Context, o: JSONObject) {
+        try { captureFile(ctx).appendText(o.toString() + "\n") } catch (_: Exception) {}
+    }
+
+    @Synchronized fun drainCaptures(ctx: Context): String {
+        val f = captureFile(ctx)
+        if (!f.exists()) return "[]"
+        val lines = try { f.readLines().filter { it.isNotBlank() } } catch (_: Exception) { emptyList() }
+        f.delete()
+        return "[" + lines.joinToString(",") + "]"
+    }
+
     @Synchronized fun drainEvents(ctx: Context): String {
         val f = eventsFile(ctx)
         if (!f.exists()) return "[]"

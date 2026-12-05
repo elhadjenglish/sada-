@@ -2,7 +2,10 @@ package app.sada.poc
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioFormat
+import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -24,7 +27,37 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
 
     fun available(): Boolean = SpeechRecognizer.isRecognitionAvailable(ctx)
 
-    fun start(sid: Int = 0) {
+    /**
+     * Speech check: gives a stored recording (16 kHz, 16-bit mono PCM) to the phone's recogniser instead of the
+     * microphone, so both engines are compared on exactly the same audio. Needs Android 13 (API 33) and a recogniser
+     * that accepts it; otherwise an error with code 14 ("can't replay") comes back.
+     */
+    fun startFromPcm(sid: Int, pcm: ByteArray) {
+        if (Build.VERSION.SDK_INT < 33) { emit(JSONObject().put("type", "error").put("code", 14).put("sid", sid).put("why", "needs Android 13")); return }
+        try {
+            val pipe = ParcelFileDescriptor.createPipe()
+            start(sid) { i ->
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
+            }
+            try { pipe[0].close() } catch (_: Throwable) {}
+            Thread({
+                try {
+                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
+                        out.write(ByteArray(3200)) // 100 ms of silence first
+                        out.write(pcm)
+                        out.write(ByteArray(16000)) // 500 ms after, then end of audio
+                    }
+                } catch (_: Throwable) {}
+            }, "sada-replay").start()
+        } catch (e: Throwable) {
+            emit(JSONObject().put("type", "error").put("code", 14).put("sid", sid).put("why", "replay: ${e.message}"))
+        }
+    }
+
+    fun start(sid: Int = 0, extra: ((Intent) -> Unit)? = null) {
         if (!available()) { emit(JSONObject().put("type", "error").put("code", 13).put("sid", sid)); return }
         release() // the previous session's recogniser is gone: none of its callbacks can arrive any more
         val r = SpeechRecognizer.createSpeechRecognizer(ctx)
@@ -39,6 +72,7 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
         }
+        extra?.invoke(i)
         try { r.startListening(i) } catch (e: Throwable) { emit(JSONObject().put("type", "error").put("code", 5).put("sid", sid)) }
     }
 

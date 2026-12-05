@@ -1,5 +1,74 @@
 # Speaking Rush: speech recognition and pronunciation judging
 
+> **December 2026, second update: the Sada speech engine.** On the Android app, Speaking Rush can now listen with an
+> offline engine instead of the phone's recogniser. See "The Sada speech engine" below. The text judge described
+> after it is still used for every result (from either engine), unchanged.
+
+## The Sada speech engine (Android, offline)
+
+```
+phone microphone (preferred even with earbuds connected), 16 kHz, open between words, 400 ms kept before each session
+  -> WordEndpointer (dsp/WordEndpointer.java): finds the word; keeps 300 ms before it, ends 420 ms after it
+  -> Parakeet TDT-CTC 110M int8 (speech pack, sherpa-onnx OfflineRecognizer): writes what it hears, no language model
+  -> acoustic referee (keyword model already in the app): scores the same audio for the target and its twins
+     (pull / bull, pen / ben, three / tree ...), = the model's probability for each word
+  -> the shared judge (pronounce.js) with { acoustic, snr }: unchanged rules + two settling rules (below)
+```
+
+Why each part:
+| Problem reported on the Infinix X6837 | Likely cause (from how these parts work; to be confirmed with Speech check data) | What the engine does |
+|---|---|---|
+| "egg", "pen" said right several times, no result / error 7 | the phone recogniser returns "no match" for very short words, cuts the start when you speak right after the beep, and waits for more speech | Sada's own microphone stays open, keeps 300-400 ms before speech starts, ends 420 ms after the word; a recording with speech always gets a transcription |
+| "Ben", "Jane", "Zane" for pen / pin | the phone recogniser's language model prefers frequent words and names for a short unclear sound | Parakeet has no language model on top: it writes the sounds it hears |
+| worse with HOCO earbuds | a Bluetooth earbud microphone works through the phone-call link (8-16 kHz, compressed): /p/-/b/, /f/-/v/, /θ/-/s/ lose the very cues that separate them | the engine records from the phone's microphone even when earbuds are connected (the earbuds still play the sound) |
+| pull heard as "bull" | the learner's /p/ without a puff of air (common for Arabic speakers) really sounds like /b/ to an English model, OR the recogniser guessed | the referee scores the audio for both words; a Wrong needs two engines to agree, a disagreement is "not sure" |
+
+Judge rules added (pronounce.js):
+- referee prefers the twin by >= 0.15 -> confirms the mistake (Wrong); prefers the target by >= 0.15 -> "not sure", no penalty;
+  closer than that -> the text rules decide as before. The referee never turns a non-match into points.
+- speech less than 6 dB above the room noise -> a would-be Wrong becomes "Too noisy to be sure".
+- Duel logs carry the audio scores and the noise level, so the server replays the same verdict (cleanLog/logProblem).
+
+Engine selection: speech pack installed and "on" -> Sada engine for Free Play, all Worlds stages and Duel; otherwise
+(or if the model fails to load) the phone's recogniser, exactly as before. The browser version is unchanged.
+
+### The speech pack
+- Model: sherpa-onnx-nemo-parakeet_tdt_ctc_110m-en-36000-int8 (NVIDIA Parakeet TDT-CTC 110M, English, int8).
+  Download about 110-125 MB (the exact size is in the APK and shown before downloading); about 126 MB on the phone.
+- Not in the APK: downloaded once from sherpa-onnx's GitHub release when the learner taps Download (Free Play intro or
+  Speech check). Kept in the app's private storage, so it survives app updates; Delete frees the space.
+- Integrity: the APK build downloads the same archive and records the archive's and each file's SHA-256 in
+  `assets/speechpack/manifest.properties`; the phone installs only if all hashes and sizes match (SpeechPackCore.kt,
+  unit-tested on real archives: damaged, changed, missing, oversized, path-escaping and cancelled downloads).
+- Free-space check before downloading, progress, Cancel, Try again, clear messages for no internet / slow connection.
+- The build also loads the model with the pinned sherpa-onnx and transcribes its sample recordings (speechpack_check.py):
+  the build fails if the model can't be used.
+
+### Engines considered
+| Option | Size | Decision |
+|---|---|---|
+| Phone recogniser (Google, on-device or online) | 0 | kept as fallback; the source of the name/no-match/earbud problems |
+| Parakeet TDT-CTC 110M int8 (sherpa-onnx) | ~126 MB | **chosen**: strong recent English model, CTC output without a language model, runs offline via the sherpa-onnx library already in the app |
+| NeMo Conformer-CTC small int8 | 44 MB | rejected as primary: much smaller training set and model; worth trying only if the phone is too slow for Parakeet |
+| Whisper tiny/base, Moonshine | 40-200 MB | rejected: encoder-decoder models with a strong built-in language model (they "complete" short words into likely ones, the same failure as the names); Whisper also pads every clip to 30 s (slow on short words) |
+| wav2vec2 phoneme models (true phoneme recognition) | 300 MB-1.2 GB | rejected for now: too large, and sherpa-onnx exposes no per-phoneme scores; the referee gives target-vs-twin scores from audio instead |
+| Cloud pronunciation APIs | 0 | not allowed (paid, audio leaves the phone) |
+
+### Measuring it
+- **On the phone (real speech): Speech check.** With the pack installed each card is heard once and judged three ways
+  on the same recording: Before (phone recogniser + old judge), Phone (phone recogniser + current judge), Sada.
+  The phone recogniser receives the stored recording through Android 13's audio-source option; if the phone refuses,
+  it gets a second live take (marked in the results). 37 cards: egg, pull/bull, pack/back, pin/bin, pen/Ben, van/fan,
+  view/few, three/tree, thank/tank, thick/sick (each pair also said wrong on purpose), short words, long words, phrases.
+  Recordings stay in the app; "Judge recordings again" re-runs them after an update (reproducible).
+- **In the build (synthetic voices): rush_engine_check.py**, informational, in the "Offline keyword check" step log:
+  4 espeak-ng voices say every pair both ways, short words and phrases; prints transcription accuracy, how often the
+  referee prefers the right word, and timing. Robotic voices are not learners: this proves the engine works end to end
+  on real audio, not how well it understands an Arabic speaker.
+
+
+## The shared text judge (first update)
+
 One recognition pipeline and one judge are used by every Speaking Rush mode: Free Play, all 30 Worlds stages
 (Learn, Sound, Twins, Recall, Phrases, Review, Speed, Boss) and Duel (phones and the server replay).
 (The "say it aloud" card in Practice is a different feature and was not changed.)

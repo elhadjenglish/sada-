@@ -730,3 +730,19 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .scheck-table th:first-child, .scheck-table td:first-child { text-align: left; color: rgba(255,255,255,.8); }
 .scheck-table th { color: rgba(255,255,255,.6); font-weight: 700; font-size: 12px; }
 .rush-fx.unclear { white-space: normal; max-width: 84%; text-align: center; } /* "not sure" can be long: wrap, never overflow */
+
+/* ---------------- Offline speech engine panel (src/components/SpeechPackPanel.jsx) */
+.spack { width: 100%; max-width: 440px; padding: 12px 14px; border-radius: 16px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); color: #fff; text-align: left; display: grid; gap: 8px; }
+.spack p { margin: 0; font-size: 14px; line-height: 1.45; color: rgba(255,255,255,.82); }
+.spack-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.spack-tag { font-size: 12px; font-weight: 800; padding: 3px 9px; border-radius: 999px; background: rgba(255,255,255,.12); color: rgba(255,255,255,.75); }
+.spack-tag.ready { background: rgba(110,231,183,.18); color: #9FE8CF; }
+.spack-tag.downloading, .spack-tag.verifying { background: rgba(255,209,102,.16); color: #FFE39A; }
+.spack-bar { height: 8px; border-radius: 999px; background: rgba(255,255,255,.12); overflow: hidden; }
+.spack-bar i { display: block; height: 100%; background: linear-gradient(90deg, #8B6CF6, #FFD166); transition: width .25s; }
+.spack-err { color: #FFB3C1 !important; }
+.spack-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.spack .btn { justify-self: start; }
+.spack .btn.ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
+.spack .btn.ghost.danger { border-color: #FF7F98; color: #FFB3C1; }
+.spack.compact p { font-size: 13px; }

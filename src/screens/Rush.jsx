@@ -8,6 +8,9 @@ import {
 } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import SpeechCheck from './SpeechCheck.jsx';
+import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
+import { listenCandidates } from '../lib/pronounce.js';
+import { packWarmUp, packStatus } from '../lib/speechPack.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
 
 /* small sound effects (Web Audio, no files) */
@@ -115,7 +118,8 @@ export default function Rush({ onClose }) {
     if (phaseRef.current !== 'play' || listening.current || !voice.current) return;
     listening.current = true;
     session.current += 1;
-    voice.current.start();
+    // the Sada engine scores the audio against each word on screen and its twins (pen / ben)
+    voice.current.start({ candidates: listenCandidates((game.current?.words || []).map((w) => ({ id: w.id, word: w.word }))) });
   };
   const again = (ms) => {
     listening.current = false; speaking.current = false;
@@ -140,7 +144,7 @@ export default function Rush({ onClose }) {
         tech.current = 0;
         const g = game.current;
         if (g && phaseRef.current === 'play') {
-          const r = judge(g.words.map((w) => ({ id: w.id, word: w.word })), e.alts || [], e.conf || []);
+          const r = judge(g.words.map((w) => ({ id: w.id, word: w.word })), e.alts || [], e.conf || [], { acoustic: e.ac, snr: e.snr });
           setCaption({ text: r.heard, live: false, ok: r.outcome === 'hit' });
           handle(applySpeech(g, r, session.current)); // a second callback for the same session is ignored
         }
@@ -160,6 +164,7 @@ export default function Rush({ onClose }) {
 
   useEffect(() => {
     voice.current = createRushVoice((e) => onVoice(e));
+    packWarmUp(); // the offline speech engine (if installed) loads now, not on the first word
     const vis = () => { if (document.hidden) pause('hidden'); };
     document.addEventListener('visibilitychange', vis);
     return () => { document.removeEventListener('visibilitychange', vis); clearTimeout(restartT.current); voice.current?.destroy(); };
@@ -243,7 +248,10 @@ export default function Rush({ onClose }) {
         ) : (
           <p className="error">Speech recognition isn’t available here. Play in the Sada Android app or in Chrome.</p>
         )}
-        <p className="fine">Uses your phone’s speech recognition (free). Your voice is handled by the phone’s speech service, not stored by Sada.</p>
+        <p className="fine">{(() => { const ps = packStatus(); return ps.state === 'ready' && ps.engine !== 'android'
+          ? 'Listens with Sada’s offline speech engine, on this phone. Your voice never leaves the phone and is not stored.'
+          : 'Uses your phone’s speech recognition (free). Your voice is handled by the phone’s speech service, not stored by Sada.'; })()}</p>
+        <SpeechPackPanel compact />
         {support && <button className="rush-check-link" onClick={() => setPhase('check')}>Speech check: how well does this phone understand you?</button>}
       </div>
     );

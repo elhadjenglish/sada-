@@ -5,6 +5,8 @@ import { nativeAvailable, nativePause } from '../lib/native.js';
 import { Icon } from '../ui.jsx';
 import { LIVES, SLOW_MS, unclearText } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+import { listenCandidates } from '../lib/pronounce.js';
+import { packWarmUp } from '../lib/speechPack.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
 import {
   WORLDS, STAGES, STAGE_SPEC, STAGE_COUNT, world, stageInfo, buildStage, newStage, tickStage, judgeStage, applyStage,
@@ -406,7 +408,10 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
     if (phaseRef.current !== 'play' || listening.current || !voice.current) return;
     listening.current = true;
     session.current += 1;
-    voice.current.start();
+    const g0 = game.current;
+    const tg = (g0?.words || []).filter((w) => !w.decoy).map((w) => ({ id: w.id, word: w.word }));
+    const rv = (g0?.words || []).filter((w) => w.decoy).map((d) => ({ word: d.word, of: d.of }));
+    voice.current.start({ candidates: listenCandidates(tg, rv) });
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
   const pause = (why) => {
@@ -425,7 +430,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
         tech.current = 0;
         const g = game.current;
         if (g && phaseRef.current === 'play') {
-          const r = judgeStage(g, e.alts || [], e.conf || []);
+          const r = judgeStage(g, e.alts || [], e.conf || [], e.ac, e.snr);
           setCaption({ text: r.heard, live: false, ok: r.outcome === 'hit' });
           handle(applyStage(g, r, session.current)); // a second callback for the same session is ignored
         }
@@ -445,6 +450,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
 
   useEffect(() => {
     voice.current = createRushVoice((e) => onVoice(e));
+    packWarmUp(); // the offline speech engine (if installed) loads now, not on the first word
     const vis = () => { if (document.hidden) pause('hidden'); };
     document.addEventListener('visibilitychange', vis);
     return () => { document.removeEventListener('visibilitychange', vis); clearTimeout(restartT.current); clearTimeout(tipT.current); voice.current?.destroy(); };

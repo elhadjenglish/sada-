@@ -66,6 +66,8 @@ export function logProblem(log, nowT = Infinity, tolerance = 3000) {
     prev = u.t;
     if (!Array.isArray(u.alts) || u.alts.length > 5 || u.alts.some((a) => typeof a !== 'string' || a.length > 80)) return 'bad words';
     if (u.conf != null && (!Array.isArray(u.conf) || u.conf.length > 5 || u.conf.some((c) => typeof c !== 'number'))) return 'bad confidence';
+    if (u.snr != null && (typeof u.snr !== 'number' || !Number.isFinite(u.snr))) return 'bad noise level';
+    if (u.ac != null && (!Array.isArray(u.ac) || u.ac.length > 8 || u.ac.some((x) => !x || typeof x.w !== 'string' || x.w.length > 40 || typeof x.s !== 'number'))) return 'bad audio scores';
   }
   return null;
 }
@@ -75,6 +77,10 @@ export const cleanLog = (log) => (Array.isArray(log) ? log : []).slice(0, MAX_LO
   t: Math.round(Number(u?.t)),
   alts: (Array.isArray(u?.alts) ? u.alts : []).slice(0, 5).map((a) => String(a).slice(0, 80)),
   conf: (Array.isArray(u?.conf) ? u.conf : []).slice(0, 5).map(Number).filter(Number.isFinite),
+  ...(Number.isFinite(Number(u?.snr)) && u?.snr != null ? { snr: Math.max(-20, Math.min(80, Math.round(Number(u.snr)))) } : {}),
+  // audio scores from the Sada speech engine (optional): part of the log, so the server replays the same verdict
+  ...(Array.isArray(u?.ac) && u.ac.length ? { ac: u.ac.slice(0, 8).filter((x) => x && typeof x.w === 'string' && Number.isFinite(Number(x.s)))
+    .map((x) => ({ w: String(x.w).slice(0, 40), s: Math.max(-1, Math.min(1, Math.round(Number(x.s) * 1000) / 1000)) })) } : {}),
 }));
 
 /**
@@ -88,7 +94,7 @@ export function replayDuel(schedule, log, upTo = Infinity) {
   const events = [];
   for (const u of log) {
     const targets = activeAt(schedule, u.t, cleared);
-    const r = judge(targets.map((w) => ({ id: w.i, word: w.word })), u.alts, u.conf || []);
+    const r = judge(targets.map((w) => ({ id: w.i, word: w.word })), u.alts, u.conf || [], { acoustic: u.ac, snr: u.snr });
     if (r.outcome === 'unclear') { unclear += 1; events.push({ t: u.t, type: 'unclear', heard: r.heard, reason: r.reason }); continue; }
     if (r.outcome === 'wrong') {
       // aimed at the word it sounds like (pen / Ben), otherwise the one closest to the ground (ties: the earlier word)

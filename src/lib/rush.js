@@ -67,6 +67,7 @@ export function judge(targets, alts, conf = [], opts = {}) {
 export function unclearText(e) {
   const h = String(e?.heard || '').trim();
   if (!h || e?.reason === 'nothing' || e?.reason === 'filler') return 'Didn’t catch that, try again';
+  if (e?.reason === 'noisy') return 'Too noisy to be sure. Say it again';
   return `“${h.length > 16 ? `${h.slice(0, 15)}…` : h}”? Not sure. Say it again`;
 }
 

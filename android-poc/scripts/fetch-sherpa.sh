@@ -9,7 +9,7 @@ rm -rf "$WORK"; mkdir -p "$WORK"
 
 echo "== Kotlin API sources ($TAG)"
 git clone --quiet --depth 1 --branch "$TAG" --filter=blob:none --sparse https://github.com/k2-fsa/sherpa-onnx.git "$WORK/src"
-git -C "$WORK/src" sparse-checkout set sherpa-onnx/kotlin-api android/SherpaOnnxKws/app/src/main/java
+git -C "$WORK/src" sparse-checkout set sherpa-onnx/kotlin-api android/SherpaOnnxKws/app/src/main/java android/SherpaOnnxVadAsr/app/src/main/java
 API="$WORK/src/sherpa-onnx/kotlin-api"
 DEMO=$(find "$WORK/src/android/SherpaOnnxKws/app/src/main/java" -type d -path '*com/k2fsa/sherpa/onnx' 2>/dev/null | head -1 || true)
 DEST=app/src/main/java/com/k2fsa/sherpa/onnx
@@ -27,6 +27,18 @@ elif ls "$API"/*.kt >/dev/null 2>&1; then
 else
   echo "::error::No sherpa-onnx Kotlin API found at $TAG. Repo root:"; ls "$WORK/src"; exit 1
 fi
+# Speaking Rush speech pack: the offline recogniser API. Same files as sherpa-onnx's own VAD+ASR Android app (minus its
+# screens), and at least OfflineRecognizer.kt / OfflineStream.kt from the API folder.
+VADASR=$(find "$WORK/src/android/SherpaOnnxVadAsr/app/src/main/java" -type d -path '*com/k2fsa/sherpa/onnx' 2>/dev/null | head -1 || true)
+if [ -n "$VADASR" ] && ls "$VADASR"/*.kt >/dev/null 2>&1; then
+  for f in "$VADASR"/*.kt; do
+    case "$(basename "$f")" in *Activity*.kt|*Fragment*.kt|*Application*.kt) continue ;; esac
+    cp -L "$f" "$DEST"/ || { echo "::error::could not copy $f"; exit 1; }
+  done
+fi
+for f in OfflineRecognizer.kt OfflineStream.kt; do
+  [ -f "$DEST/$f" ] || cp -L "$API/$f" "$DEST/" || { echo "::error::$f not found in sherpa-onnx $TAG"; exit 1; }
+done
 # Keep only files in the sherpa-onnx library package.
 for f in "$DEST"/*.kt; do grep -q '^package com.k2fsa.sherpa.onnx$' "$f" || { echo "skip (other package): $(basename "$f")"; rm -f "$f"; }; done
 ls "$DEST"
@@ -61,6 +73,16 @@ if grep -qE 'fun (release|delete)\(' "$DEST"/KeywordSpotter.kt "$DEST"/OnlineStr
 else
   echo "::warning::No public release()/delete() on KeywordSpotter/OnlineStream in $TAG: Sada bounds native memory by reusing them"
 fi
+need 'class OfflineRecognizer\(' 'class OfflineRecognizer (speech pack)'
+need 'class OfflineRecognizerConfig' 'class OfflineRecognizerConfig'
+need 'class OfflineNemoEncDecCtcModelConfig' 'class OfflineNemoEncDecCtcModelConfig'
+need 'va[lr] nemo: OfflineNemoEncDecCtcModelConfig' 'OfflineModelConfig.nemo'
+need 'va[lr] modelType: String' 'OfflineModelConfig.modelType'
+need 'va[lr] decodingMethod: String' 'OfflineRecognizerConfig.decodingMethod'
+echo "-- OfflineModelConfig / OfflineRecognizerConfig as defined in $TAG:"
+awk '/^data class OfflineModelConfig/{f=1} f{print} f&&/^\)/{exit}' "$DEST"/*.kt || true
+awk '/^data class OfflineRecognizerConfig/{f=1} f{print} f&&/^\)/{exit}' "$DEST"/*.kt || true
+grep -n 'class OfflineRecognizer(' -A3 "$DEST"/*.kt || true
 echo "-- KeywordSpotterConfig as defined in $TAG:"
 awk '/class KeywordSpotterConfig/{f=1} f{print} f&&/^\)/{exit}' "$DEST"/*.kt || true
 [ "$fail" = 0 ] || exit 1

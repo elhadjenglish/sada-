@@ -48,3 +48,12 @@ for text, want in cases.items():
     hits = spot(speech(text))
     tag = "info" if want is None else ("ok  " if bool(hits) == want else "MISS" if want else "FALSE")
     print(f"{tag}  {text!r:45} -> {hits}")
+
+# Speaking Rush: the Sada speech engine (speech pack + acoustic referee) on the same kind of synthetic speech.
+import runpy
+try:
+    runpy.run_path(os.path.join(os.path.dirname(os.path.abspath(__file__)), "rush_engine_check.py"), run_name="__main__")
+except SystemExit:
+    pass
+except Exception as e:
+    print(f"::warning::Speaking Rush engine check failed: {e}")

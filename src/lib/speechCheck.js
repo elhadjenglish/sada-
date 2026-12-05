@@ -21,13 +21,13 @@ function twinStage(c) {
 export function judgeBoth(c) {
   const alts = c.alts || [], conf = c.conf || [];
   if (c.mode === 'twins') {
-    const now = judgeStage(twinStage(c), alts, conf);
+    const now = judgeStage(twinStage(c), alts, conf, c.ac, c.snr);
     const before = judgeStageLegacy([{ id: 1, word: c.target, accept: c.accept || [] }],
       c.rival ? [{ word: c.rival, accept: [], of: 1, ifOtherHeard: c.rivalRule === 'close' ? 'close' : 'wrong' }] : [], alts, conf);
     return { now: verdictOf(now), before: verdictOf(before), detail: now };
   }
   const t = [{ id: 1, word: c.target, accept: c.accept || [] }];
-  const now = judge(t, alts, conf);
+  const now = judge(t, alts, conf, { acoustic: c.ac, snr: c.snr });
   return { now: verdictOf(now), before: verdictOf(judgeLegacy(t, alts, conf)), detail: now };
 }
 
@@ -47,7 +47,8 @@ const phones = (t) => words(t).reduce((n, w) => n + pronounce(w).prons[0].length
  *   unverifiablePenalty one unconfident guess -> Wrong (we can't know what was said: should be 0)
  *   noisePenalty        noise -> Wrong (should be 0)
  */
-export function metrics(cases, key) {
+export function metrics(all, key) {
+  const cases = all.filter((c) => c[key]); // only the cases this engine answered
   const v = (c) => c[key];
   const good = cases.filter((c) => c.said === 'target' || c.said === 'close');
   const bad = cases.filter((c) => c.said === 'wrong');
@@ -76,19 +77,25 @@ export const judgeAll = (cases) => cases.map((c) => ({ ...c, ...judgeBoth(c), de
 /* ------------------------------------------------- the on-phone Speech check: what to say */
 
 // target: the word on screen. say: what to say (the target, or its twin ON PURPOSE to test false acceptance).
+// Covers: egg, pull/bull, pack/back, pin/bin, pen/Ben, van/fan, view/few, three/tree, thank/tank, thick/sick,
+// short common words, longer words and phrases.
+const T = (target, say, cat, rival) => ({ target, say, cat, rival });
 export const CHECK_ITEMS = [
-  { target: 'pull', rival: 'bull', say: 'pull', cat: 'pb' }, { target: 'pull', rival: 'bull', say: 'bull', cat: 'pb' },
-  { target: 'pack', rival: 'back', say: 'pack', cat: 'pb' }, { target: 'back', rival: 'pack', say: 'back', cat: 'pb' },
-  { target: 'pin', rival: 'bin', say: 'pin', cat: 'pb' }, { target: 'pin', rival: 'bin', say: 'bin', cat: 'pb' },
-  { target: 'pen', say: 'pen', cat: 'pb' }, { target: 'paper', say: 'paper', cat: 'pb' },
-  { target: 'van', rival: 'fan', say: 'van', cat: 'vf' }, { target: 'van', rival: 'fan', say: 'fan', cat: 'vf' },
-  { target: 'view', rival: 'few', say: 'view', cat: 'vf' }, { target: 'very', say: 'very', cat: 'vf' }, { target: 'five', say: 'five', cat: 'vf' },
-  { target: 'three', rival: 'tree', say: 'three', cat: 'th' }, { target: 'three', rival: 'tree', say: 'tree', cat: 'th' },
-  { target: 'thank', rival: 'tank', say: 'thank', cat: 'th' }, { target: 'thick', rival: 'sick', say: 'thick', cat: 'th' },
-  { target: 'think', say: 'think', cat: 'th' }, { target: 'month', say: 'month', cat: 'th' },
-  { target: 'tea', say: 'tea', cat: 'short' }, { target: 'cup', say: 'cup', cat: 'short' }, { target: 'bus', say: 'bus', cat: 'short' },
-  { target: 'egg', say: 'egg', cat: 'short' }, { target: 'ship', say: 'ship', cat: 'similar' }, { target: 'seat', say: 'seat', cat: 'similar' },
-  { target: "I'm proud of you", say: "I'm proud of you", cat: 'phrase' }, { target: "don't worry", say: "don't worry", cat: 'phrase' },
-  { target: 'vegetable', say: 'vegetable', cat: 'long' }, { target: 'comfortable', say: 'comfortable', cat: 'long' },
-  { target: 'pen', say: 'banana', cat: 'unrelated' },
+  T('pull', 'pull', 'pb', 'bull'), T('pull', 'bull', 'pb', 'bull'), T('pack', 'pack', 'pb', 'back'), T('pack', 'back', 'pb', 'back'),
+  T('pin', 'pin', 'pb', 'bin'), T('pin', 'bin', 'pb', 'bin'), T('pen', 'pen', 'pb'), T('pen', 'ben', 'pb'),
+  T('van', 'van', 'vf', 'fan'), T('van', 'fan', 'vf', 'fan'), T('view', 'view', 'vf', 'few'), T('view', 'few', 'vf', 'few'),
+  T('very', 'very', 'vf'), T('five', 'five', 'vf'),
+  T('three', 'three', 'th', 'tree'), T('three', 'tree', 'th', 'tree'), T('thank', 'thank', 'th', 'tank'), T('thank', 'tank', 'th', 'tank'),
+  T('thick', 'thick', 'th', 'sick'), T('thick', 'sick', 'th', 'sick'), T('think', 'think', 'th'), T('month', 'month', 'th'),
+  T('egg', 'egg', 'short'), T('tea', 'tea', 'short'), T('cup', 'cup', 'short'), T('bus', 'bus', 'short'), T('go', 'go', 'short'), T('map', 'map', 'short'),
+  T('ship', 'ship', 'similar'), T('seat', 'seat', 'similar'),
+  T("I'm proud of you", "I'm proud of you", 'phrase'), T("don't worry", "don't worry", 'phrase'), T('a piece of cake', 'a piece of cake', 'phrase'),
+  T('vegetable', 'vegetable', 'long'), T('comfortable', 'comfortable', 'long'), T('environment', 'environment', 'long'),
+  T('pen', 'banana', 'unrelated'),
 ].map((x, i) => ({ ...x, n: i + 1, mode: x.rival ? 'twins' : 'free', said: x.say === x.target ? 'target' : 'wrong' }));
+
+/** Judges one attempt (what an engine returned for a card): { now, before } verdicts. */
+export const judgeAttempt = (item, a) => judgeBoth({ ...item, alts: a.alts || [], conf: a.conf || [], ac: a.ac, snr: a.snr });
+
+/** Median of numbers (null if none). */
+export const median = (xs) => { const v = xs.filter((x) => typeof x === 'number').sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };

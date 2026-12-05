@@ -15,7 +15,7 @@
 //
 // The target is never sent to the recogniser as a hint, so a match is real evidence.
 import { norm } from './text.js';
-import { pronounce, VOWELS, CONTRACTIONS } from './lexicon.js';
+import { pronounce, VOWELS, CONTRACTIONS, LEXICON } from './lexicon.js';
 
 /* ------------------------------------------------------------------ phonemes */
 
@@ -185,19 +185,96 @@ function distinctGuesses(alts) {
   return out;
 }
 
+/* ----------------------------------------------------------- acoustic referee */
+
+// The Sada speech engine (Android, offline) can also score the AUDIO against a few candidate words with its
+// keyword model: ac = [{ w: 'pull', s: 0.41 }, { w: 'bull', s: 0.12 }], s = the model's probability (0..1) for that
+// word, or -1 when it could not score it. It is used only to settle a target-vs-twin decision:
+//   the audio clearly prefers the other word  -> confirms the mistake (Wrong)
+//   the audio clearly prefers the target      -> the text and the audio disagree: "not sure", never a penalty
+//   no clear preference                       -> the text rules decide, as before
+// It never turns a non-match into points, so it can't make the game accept mistakes.
+export const AC_MARGIN = 0.15;
+const acScore = (ac, word) => {
+  if (!Array.isArray(ac)) return null;
+  const key = words(word).join(' ');
+  const e = ac.find((x) => x && typeof x.w === 'string' && words(x.w).join(' ') === key);
+  return e && typeof e.s === 'number' && e.s >= 0 ? e.s : null;
+};
+/** 'other' | 'target' | 'tie' | null (not scored) */
+export function acPreference(ac, target, other) {
+  const st = acScore(ac, target), so = acScore(ac, other);
+  if (st == null || so == null) return null;
+  if (so - st >= AC_MARGIN) return 'other';
+  if (st - so >= AC_MARGIN) return 'target';
+  return 'tie';
+}
+
+// Words that differ from a target only by a practised contrast (pen -> ben, three -> tree): the acoustic referee
+// scores the target against these.
+const SWAP = { P: ['B'], B: ['P'], F: ['V'], V: ['F'], TH: ['S', 'T', 'F'], S: ['TH'], T: ['TH'], DH: ['D', 'Z'], D: ['DH'], Z: ['DH'] };
+let byPhones = null;
+const phoneIndex = () => {
+  if (byPhones) return byPhones;
+  byPhones = new Map();
+  for (const [w, prons] of LEXICON) for (const p of prons) { const k = p.join(' '); if (!byPhones.has(k)) byPhones.set(k, w); }
+  return byPhones;
+};
+export function contrastWords(word) {
+  const ws = words(word);
+  if (ws.length !== 1) return [];
+  const out = new Set();
+  for (const p of pronounce(ws[0]).prons) {
+    p.forEach((ph, i) => (SWAP[ph] || []).forEach((alt) => {
+      const w = phoneIndex().get([...p.slice(0, i), alt, ...p.slice(i + 1)].join(' '));
+      if (w && w !== ws[0] && w !== `${ws[0]}s`) out.add(w);
+    }));
+  }
+  return [...out];
+}
+
+/**
+ * What the Sada engine should be ready to score while the learner speaks: one group per single-word target,
+ * [target, its twin on screen, its contrast words]. Groups with nothing to compare are left out.
+ */
+export function listenCandidates(targets, rivals = []) {
+  const groups = [];
+  for (const t of targets) {
+    if (words(t.word).length !== 1) continue;
+    const g = new Set([words(t.word)[0]]);
+    rivals.filter((d) => d.of === t.id).forEach((d) => { if (words(d.word).length === 1) g.add(words(d.word)[0]); });
+    contrastWords(t.word).forEach((w) => g.add(w));
+    if (g.size > 1) groups.push([...g].slice(0, 4));
+  }
+  return groups.slice(0, 6);
+}
+
 const SHORT = 3; // targets of 3 phonemes or fewer ("pen", "tea", "pull") are where recognisers guess most
 
 /**
  * Judges recogniser guesses against the words on screen.
  * targets: [{ id, word, accept? }]
  * opts.rivals: twin decoys on screen [{ word, accept?, of: targetId, ifOtherHeard: 'wrong'|'close' }]
+ * opts.acoustic: the Sada engine's audio scores [{ w, s }] (see acPreference), or nothing
+ * opts.snr: speech-to-noise ratio of the recording in dB (Sada engine), or nothing
  * Returns { outcome: 'hit'|'wrong'|'unclear', hits: [{ id, grade: 'perfect'|'good', note, heardAs }], heard,
  *           reason, aim?, twinOf?, contrast? }
  *   reason (for 'unclear'): 'nothing' | 'filler' | 'unsure' | 'twin-unsure'
  *   aim: the target the answer was most likely meant for (wrong answers are counted against it)
  *   contrast: the practised sound that was heard wrong ('p/b', 'v/f', 'th')
  */
+export const NOISY_SNR = 6; // dB: speech barely above the room noise (reported by the Sada engine)
+
 export function evaluate(targets, alts, conf = [], opts = {}) {
+  const r = evaluateText(targets, alts, conf, opts);
+  // a recording that is mostly noise can't prove a mistake
+  if (r.outcome === 'wrong' && typeof opts.snr === 'number' && opts.snr < NOISY_SNR) {
+    return { outcome: 'unclear', reason: 'noisy', hits: [], heard: r.heard, aim: r.aim };
+  }
+  return r;
+}
+
+function evaluateText(targets, alts, conf = [], opts = {}) {
   const rivals = opts.rivals || [];
   const heard = (alts || [])[0] ? String(alts[0]).trim() : '';
   const guesses = distinctGuesses(alts);
@@ -240,6 +317,9 @@ export function evaluate(targets, alts, conf = [], opts = {}) {
     if (!t || matchGuess(d.word, top.text, d.accept || []).kind !== 'same') continue;
     const contrast = classify(pronounce(norm(t.word).split(' ')[0]).prons[0], pronounce(norm(d.word).split(' ')[0]).prons[0]).contrasts[0];
     if (d.ifOtherHeard === 'close') return { outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: 'twin', heardAs: d.word }], heard };
+    const pref = acPreference(opts.acoustic, t.word, d.word);
+    if (pref === 'other') return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast, by: 'audio' };
+    if (pref === 'target') return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: t.id, contrast };
     const support = guesses.filter((g) => {
       const toRival = matchGuess(d.word, g.text, d.accept || []).kind;
       const toTarget = matchGuess(t.word, g.text, t.accept || []).kind;
@@ -253,6 +333,10 @@ export function evaluate(targets, alts, conf = [], opts = {}) {
   const ranked = [...table].sort((a, b) => RANK[a.m[0].kind] - RANK[b.m[0].kind] || a.m[0].cost - b.m[0].cost);
   const near = ranked[0];
   if (near && near.m[0].kind === 'contrast') {
+    const heardWord = words(top.text).find((w) => classify(pronounce(words(near.t.word)[0] || '').prons[0], pronounce(w).prons[0]).kind === 'contrast');
+    const pref = heardWord ? acPreference(opts.acoustic, near.t.word, heardWord) : null;
+    if (pref === 'other') return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0], by: 'audio' };
+    if (pref === 'target') return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
     const want = near.m[0].contrasts.join();
     const support = near.m.filter((x) => x.kind === 'contrast' && x.contrasts.join() === want).length;
     if (strongConf(0.7) || support >= 2) return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };

@@ -68,7 +68,8 @@ export function createRushVoice(onEvent) {
   if (kind === 'native') {
     const stopNative = () => { try { N.rushStop(); } catch {} };
     const gate = createSessionGate(onEvent, { onTimeout: stopNative });
-    const withSid = typeof N.rushStartSession === 'function'; // newer app: every native event carries its session
+    const withSid = typeof N.rushStartSession === 'function' || typeof N.rushStartSession2 === 'function'; // newer app: events carry their session
+    const withOpts = typeof N.rushStartSession2 === 'function'; // newest app: Sada speech engine + candidate words
     const handler = (e) => {
       if (!e || !e.type) return;
       const ev = e.type === 'error' ? { type: 'error', kind: classifyNativeError(e.code), code: e.code } : e;
@@ -77,10 +78,25 @@ export function createRushVoice(onEvent) {
     window.__sadaRush = handler;
     return {
       kind,
-      start: () => {
+      // opts.candidates: word groups the Sada engine scores from the audio ([['pull', 'bull'], ...])
+      // opts.engine: 'auto' (Sada engine when installed, else the phone's recogniser) | 'android' | 'sada'
+      // opts.keep: keep this recording on the phone (Speech check) and report its id
+      start: (opts = {}) => {
         window.__sadaRush = handler; // the screen that listens last receives the events (Speech check vs the game)
         const s = gate.begin();
-        try { if (withSid) N.rushStartSession(s); else N.rushStart(); } catch { gate.deliver(s, { type: 'error', kind: 'busy', code: 'start' }); }
+        try {
+          if (withOpts) N.rushStartSession2(s, JSON.stringify(opts || {}));
+          else if (withSid) N.rushStartSession(s);
+          else N.rushStart();
+        } catch { gate.deliver(s, { type: 'error', kind: 'busy', code: 'start' }); }
+      },
+      /** Speech check: judge a kept recording again with an engine ('sada' | 'android'). False if this app can't. */
+      replay: (recId, engine, opts = {}) => {
+        if (typeof N.rushReplay !== 'function') return false;
+        window.__sadaRush = handler;
+        const s = gate.begin();
+        try { N.rushReplay(s, String(recId), engine, JSON.stringify(opts || {})); } catch { gate.deliver(s, { type: 'error', kind: 'busy', code: 'start' }); }
+        return true;
       },
       stop: () => { gate.end(); stopNative(); },
       destroy: () => { gate.end(); stopNative(); if (window.__sadaRush === handler) window.__sadaRush = null; },
