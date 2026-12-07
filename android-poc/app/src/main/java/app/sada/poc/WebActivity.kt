@@ -56,6 +56,7 @@ class WebActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashReport.install(this)
         Diag.init(this)
         web = WebView(this)
         setContentView(web)
@@ -437,6 +438,9 @@ class WebActivity : Activity() {
         @JavascriptInterface fun speechPackDelete() { runOnUiThread { hub.stop(); speechPack.delete() } }
         @JavascriptInterface fun speechPackSetEngine(engine: String) { speechPack.engine = engine }
         @JavascriptInterface fun speechPackWarmUp() { hub.warmUp() }
+        /** Evidence of the last crash (JSON, "{}" if none): stack trace, last steps, Android's exit record. */
+        @JavascriptInterface fun crashReport(): String = try { CrashReport.collect(this@WebActivity).toString() } catch (e: Throwable) { "{\"error\":\"${e.javaClass.simpleName}\"}" }
+        @JavascriptInterface fun crashReportClear() { CrashReport.clear(this@WebActivity) }
         @JavascriptInterface fun drainCaptures(): String = NativeApp.drainCaptures(this@WebActivity)
         @JavascriptInterface fun addCaptureTile() {
             runOnUiThread {

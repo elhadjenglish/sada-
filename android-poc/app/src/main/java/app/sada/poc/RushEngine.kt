@@ -41,6 +41,7 @@ object RushEngine {
         if (!pack.installed()) return false
         val t0 = SystemClock.elapsedRealtime()
         val heap0 = Debug.getNativeHeapAllocatedSize()
+        CrashReport.step(ctx, "engine: loading ${m.id} (${m.modelType}) from ${pack.dir}")
         return try {
             val config = OfflineRecognizerConfig(
                 featConfig = getFeatureConfig(SAMPLE_RATE, 80),
@@ -55,6 +56,7 @@ object RushEngine {
                 decodingMethod = "greedy_search",
             )
             recognizer = OfflineRecognizer(config = config)
+            CrashReport.step(ctx, "engine: loaded")
             loadMs = SystemClock.elapsedRealtime() - t0
             nativeHeapMb = (Debug.getNativeHeapAllocatedSize() - heap0) / 1048576
             loaded = true; lastError = null
@@ -76,6 +78,7 @@ object RushEngine {
     /** Text the model hears in 16 kHz samples, and the time it took (ms). */
     fun transcribe(samples: FloatArray): Pair<String, Long> = synchronized(lock) {
         val r = recognizer ?: return "" to 0L
+        CrashReport.step(null, "engine: transcribing ${samples.size} samples")
         val t0 = SystemClock.elapsedRealtime()
         val st = r.createStream()
         try {
@@ -141,6 +144,7 @@ object RushEngine {
     fun score(ctx: Context, samples: FloatArray, words: List<String>, budgetMs: Long = 900): List<Pair<String, Double>> {
         val tok = tokens(ctx)
         if (tok.isEmpty()) return words.map { it to -1.0 }
+        CrashReport.step(ctx, "referee: scoring ${words.joinToString("/")}")
         val spotter = try { Kws.analysisSpotter(ctx, REFEREE_ASSET) } catch (_: Throwable) { return words.map { it to -1.0 } }
         val t0 = SystemClock.elapsedRealtime()
         val padded = FloatArray(SAMPLE_RATE * 3 / 10) + samples + FloatArray(SAMPLE_RATE / 2)

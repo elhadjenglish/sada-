@@ -746,3 +746,4 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .spack .btn.ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
 .spack .btn.ghost.danger { border-color: #FF7F98; color: #FFB3C1; }
 .spack.compact p { font-size: 13px; }
+.crashcard { border-color: rgba(255,127,152,.55); background: rgba(255,127,152,.1); }

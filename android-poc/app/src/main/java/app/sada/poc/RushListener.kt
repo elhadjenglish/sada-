@@ -34,6 +34,7 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
      */
     fun startFromPcm(sid: Int, pcm: ByteArray) {
         if (Build.VERSION.SDK_INT < 33) { emit(JSONObject().put("type", "error").put("code", 14).put("sid", sid).put("why", "needs Android 13")); return }
+        CrashReport.step(ctx, "phone recogniser: replaying ${pcm.size} bytes (session $sid)")
         try {
             val pipe = ParcelFileDescriptor.createPipe()
             start(sid) { i ->
@@ -59,6 +60,7 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
 
     fun start(sid: Int = 0, extra: ((Intent) -> Unit)? = null) {
         if (!available()) { emit(JSONObject().put("type", "error").put("code", 13).put("sid", sid)); return }
+        CrashReport.step(ctx, "phone recogniser: starting (session $sid)")
         release() // the previous session's recogniser is gone: none of its callbacks can arrive any more
         val r = SpeechRecognizer.createSpeechRecognizer(ctx)
         r.setRecognitionListener(Session(sid))

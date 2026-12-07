@@ -36,6 +36,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         val useSada = pack.installed() && (want == "sada" || (want == "auto" && pack.engine == "auto"))
         stop()
         current = sid
+        CrashReport.step(ctx, "session $sid: ${if (useSada) "sada" else "android"} engine (asked: $want, keep=${opts.optBoolean("keep", false)})")
         if (!useSada) { android.start(sid); return }
         val groups = parseGroups(opts.optJSONArray("candidates"))
         val keep = opts.optBoolean("keep", false)

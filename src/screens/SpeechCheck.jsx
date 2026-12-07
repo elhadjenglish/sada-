@@ -15,6 +15,7 @@ import { CHECK_ITEMS, judgeAttempt, metrics, median } from '../lib/speechCheck.j
 import { listenCandidates } from '../lib/pronounce.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
+import CrashReportCard from '../components/CrashReportCard.jsx';
 
 const KEY = 'sada-speech-check-v2';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; } };
@@ -193,6 +194,7 @@ export default function SpeechCheck({ onClose }) {
             <button key={k} role="radio" aria-checked={mic === k} className={`chip${mic === k ? ' on' : ''}`} onClick={() => setMic(k)}>{l}</button>
           ))}
         </div>
+        <CrashReportCard />
         <SpeechPackPanel compact />
         {support ? <button className="btn primary big rush-go" onClick={begin}>Start</button>
           : <p className="error">Speech recognition isn’t available here.</p>}

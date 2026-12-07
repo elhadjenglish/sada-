@@ -69,6 +69,7 @@ class RushMic(private val ctx: Context) {
     fun release() { cancel(); running = false; thread?.join(500); thread = null }
 
     private fun open(): Boolean {
+        CrashReport.step(ctx, "mic: opening")
         val rate = WordEndpointer.RATE
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) return false
@@ -83,6 +84,7 @@ class RushMic(private val ctx: Context) {
         try { rec.startRecording() } catch (_: Throwable) { rec.release(); return false }
         if (rec.recordingState != AudioRecord.RECORDSTATE_RECORDING) { rec.release(); return false }
         route = routeName(rec.routedDevice)
+        CrashReport.step(ctx, "mic: open ($route)")
         running = true
         lastSessionEnd = SystemClock.elapsedRealtime()
         thread = Thread({ loop(rec) }, "sada-rushmic").also { it.start() }
