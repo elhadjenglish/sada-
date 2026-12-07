@@ -9,6 +9,7 @@ import Listen from './screens/Listen.jsx';
 import Words from './screens/Words.jsx';
 import Practice from './screens/Practice.jsx';
 import Settings from './screens/Settings.jsx';
+import CrashReportCard from './components/CrashReportCard.jsx';
 
 const TABS = [
   { id: 'today', label: 'Today', icon: 'today' },
@@ -53,6 +54,7 @@ export default function App() {
   return (
     <div className="app">
       <DemoBanner />
+      <div className="crash-banner"><CrashReportCard /></div>
       <main className={`main ${inPlayer ? 'player-mode' : ''}`}>
         {settingsOpen ? (
           <Settings onClose={() => setSettingsOpen(false)} />

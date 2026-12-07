@@ -9,7 +9,7 @@ import {
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import SpeechCheck from './SpeechCheck.jsx';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
-import CrashReportCard from '../components/CrashReportCard.jsx';
+import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
 import { listenCandidates } from '../lib/pronounce.js';
 import { packWarmUp, packStatus } from '../lib/speechPack.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../components/RushField.jsx';
@@ -254,7 +254,7 @@ export default function Rush({ onClose }) {
           : 'Uses your phone’s speech recognition (free). Your voice is handled by the phone’s speech service, not stored by Sada.'; })()}</p>
         <CrashReportCard />
         <SpeechPackPanel compact />
-        {support && <button className="rush-check-link" onClick={() => setPhase('check')}>Speech check: how well does this phone understand you?</button>}
+        {support && <button className="rush-check-link" onClick={() => { crashStep('tap: speech check link'); setPhase('check'); }}>Speech check: how well does this phone understand you?</button>}
       </div>
     );
   }

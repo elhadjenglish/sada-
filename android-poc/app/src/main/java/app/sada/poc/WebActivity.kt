@@ -20,6 +20,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.RenderProcessGoneDetail
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
 import java.io.File
@@ -58,6 +59,8 @@ class WebActivity : Activity() {
         super.onCreate(savedInstanceState)
         CrashReport.install(this)
         Diag.init(this)
+        // debug builds: the page can be inspected from a computer (chrome://inspect) to read its console
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         web = WebView(this)
         setContentView(web)
         with(web.settings) {
@@ -73,6 +76,13 @@ class WebActivity : Activity() {
                 val path = request.url.path ?: "/"
                 if (path.startsWith("/imports/")) return importedFile(path, request.requestHeaders["Range"])
                 return asset(path)
+            }
+
+            // The page's renderer process died (crash or killed by Android). Record it before WebView ends the app:
+            // returning false keeps Android's normal behaviour (the app still stops), so nothing is hidden.
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                try { CrashReport.rendererGone(this@WebActivity, detail.didCrash(), detail.rendererPriorityAtExit()) } catch (_: Throwable) {}
+                return false
             }
 
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -441,6 +451,8 @@ class WebActivity : Activity() {
         /** Evidence of the last crash (JSON, "{}" if none): stack trace, last steps, Android's exit record. */
         @JavascriptInterface fun crashReport(): String = try { CrashReport.collect(this@WebActivity).toString() } catch (e: Throwable) { "{\"error\":\"${e.javaClass.simpleName}\"}" }
         @JavascriptInterface fun crashReportClear() { CrashReport.clear(this@WebActivity) }
+        /** A step marker from the page (navigation), kept with the crash evidence. */
+        @JavascriptInterface fun crashStep(text: String) { CrashReport.step(this@WebActivity, "page: " + text.take(120)) }
         @JavascriptInterface fun drainCaptures(): String = NativeApp.drainCaptures(this@WebActivity)
         @JavascriptInterface fun addCaptureTile() {
             runOnUiThread {

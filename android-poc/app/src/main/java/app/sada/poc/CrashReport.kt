@@ -46,6 +46,13 @@ object CrashReport {
         return "time=$at\nthread=$thread\n$sw"
     }
 
+    /** The WebView page renderer died (it takes the app down with it unless handled). */
+    fun rendererGone(ctx: Context, crashed: Boolean, priority: Int) {
+        val text = "time=${System.currentTimeMillis()}\ncrashed=$crashed (false = killed by Android, usually for memory)\npriorityAtExit=$priority"
+        try { File(dir(ctx), "renderer.txt").writeText(text) } catch (_: Throwable) {}
+        step(ctx, "renderer gone: crashed=$crashed")
+    }
+
     /** Marks a step before risky native work: written and flushed to disk at once (last 40 kept). */
     fun step(ctx: Context?, text: String) {
         val c = ctx ?: appCtx ?: return
@@ -63,6 +70,7 @@ object CrashReport {
         val d = dir(ctx)
         val out = JSONObject()
         File(d, "java.txt").takeIf { it.isFile }?.let { out.put("javaCrash", it.readText().take(20000)) }
+        File(d, "renderer.txt").takeIf { it.isFile }?.let { out.put("rendererGone", it.readText()) }
         File(d, "steps.txt").takeIf { it.isFile }?.let { out.put("lastSteps", it.readText().takeLast(4000)) }
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -84,7 +92,7 @@ object CrashReport {
                 if (exits.length() > 0) out.put("exits", exits)
             } catch (e: Throwable) { out.put("exitInfoError", e.toString()) }
         }
-        if (out.has("javaCrash") || out.has("exits")) {
+        if (out.has("javaCrash") || out.has("exits") || out.has("rendererGone")) {
             // the app's own log lines (Android lets an app read only its own), usually still holding the crashed run
             try { out.put("logcat", ownLogcat()) } catch (e: Throwable) { out.put("logcatError", e.toString()) }
         }
@@ -110,7 +118,7 @@ object CrashReport {
     /** After the learner copied or dismissed the report: forget it (older Android exits are skipped from now on). */
     fun clear(ctx: Context) {
         val d = dir(ctx)
-        File(d, "java.txt").delete(); File(d, "steps.txt").delete()
+        File(d, "java.txt").delete(); File(d, "steps.txt").delete(); File(d, "renderer.txt").delete()
         File(d, "seen-exit.txt").writeText(System.currentTimeMillis().toString())
     }
 

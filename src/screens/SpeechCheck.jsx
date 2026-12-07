@@ -15,7 +15,7 @@ import { CHECK_ITEMS, judgeAttempt, metrics, median } from '../lib/speechCheck.j
 import { listenCandidates } from '../lib/pronounce.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
-import CrashReportCard from '../components/CrashReportCard.jsx';
+import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
 
 const KEY = 'sada-speech-check-v2';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; } };
@@ -119,6 +119,8 @@ export default function SpeechCheck({ onClose }) {
   };
 
   useEffect(() => {
+    crashStep('speech check: mounted');
+    requestAnimationFrame(() => requestAnimationFrame(() => crashStep('speech check: painted')));
     voice.current = createRushVoice((e) => onVoice(e));
     return () => { live.current = false; voice.current?.destroy(); };
   }, []); // eslint-disable-line

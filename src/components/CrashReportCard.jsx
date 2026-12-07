@@ -8,9 +8,12 @@ export function readCrashReport() {
   if (!N || typeof N.crashReport !== 'function') return null;
   try {
     const r = JSON.parse(N.crashReport() || '{}');
-    return r && (r.javaCrash || (Array.isArray(r.exits) && r.exits.length)) ? r : null;
+    return r && (r.javaCrash || r.rendererGone || (Array.isArray(r.exits) && r.exits.length)) ? r : null;
   } catch { return null; }
 }
+
+/** Step marker from the page, stored with the crash evidence (no-op in a browser or an older app). */
+export function crashStep(text) { try { N?.crashStep?.(String(text)); } catch {} }
 
 export default function CrashReportCard() {
   const [report, setReport] = useState(readCrashReport);
@@ -29,7 +32,7 @@ export default function CrashReportCard() {
   return (
     <section className="spack crashcard" role="alert">
       <b>Sada closed unexpectedly last time</b>
-      <p>{first ? `Android recorded: ${first.reason}${first.description ? ` (${first.description})` : ''}.` : 'A crash report was saved.'} Copy the report and paste it into the chat with Claude so the cause can be fixed.</p>
+      <p>{first ? `Android recorded: ${first.reason}${first.description ? ` (${first.description})` : ''}.` : report.rendererGone ? 'The page renderer stopped.' : 'A crash report was saved.'} Copy the report and paste it into the chat with Claude so the cause can be fixed.</p>
       <div className="spack-row">
         <button className="btn primary" onClick={copy}>{copied ? 'Copied' : 'Copy crash report'}</button>
         <button className="btn ghost" onClick={dismiss}>Dismiss</button>
