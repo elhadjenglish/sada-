@@ -5,6 +5,8 @@ import android.content.Intent
 import android.media.AudioFormat
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.speech.RecognitionListener
@@ -34,37 +36,37 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
      */
     fun startFromPcm(sid: Int, pcm: ByteArray) {
         if (Build.VERSION.SDK_INT < 33) { emit(JSONObject().put("type", "error").put("code", 14).put("sid", sid).put("why", "needs Android 13")); return }
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { startFromPcm(sid, pcm) }; return }
         CrashReport.step(ctx, "phone recogniser: replaying ${pcm.size} bytes (session $sid)")
-        try {
+        val replay = try {
             val pipe = ParcelFileDescriptor.createPipe()
-            start(sid) { i ->
-                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipe[0])
-                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
-                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
-            }
-            try { pipe[0].close() } catch (_: Throwable) {}
-            Thread({
-                try {
-                    ParcelFileDescriptor.AutoCloseOutputStream(pipe[1]).use { out ->
-                        out.write(ByteArray(3200)) // 100 ms of silence first
-                        out.write(pcm)
-                        out.write(ByteArray(16000)) // 500 ms after, then end of audio
-                    }
-                } catch (_: Throwable) {}
-            }, "sada-replay").start()
+            ReplaySource(pipe[0], pipe[1], { ParcelFileDescriptor.AutoCloseOutputStream(it) }, { Thread(it, "sada-replay").start() })
         } catch (e: Throwable) {
-            emit(JSONObject().put("type", "error").put("code", 14).put("sid", sid).put("why", "replay: ${e.message}"))
+            emit(JSONObject().put("type", "error").put("code", 14).put("sid", sid).put("why", "replay: ${e.message}")); return
         }
+        // The read end stays open: it now belongs to this session and is closed when the session ends (see ReplaySource).
+        val started = start(sid, replay) { i ->
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, replay.source)
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+            i.putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, 16000)
+        }
+        if (started) replay.start(pcm)
     }
 
-    fun start(sid: Int = 0, extra: ((Intent) -> Unit)? = null) {
-        if (!available()) { emit(JSONObject().put("type", "error").put("code", 13).put("sid", sid)); return }
+    /**
+     * Starts one session. Always on the main thread (SpeechRecognizer must only be used there): a call from another
+     * thread is moved to it. Returns false if the session could not start (then [replay], if any, is already finished).
+     */
+    fun start(sid: Int = 0, replay: ReplaySource<ParcelFileDescriptor>? = null, extra: ((Intent) -> Unit)? = null): Boolean {
+        if (Looper.myLooper() != Looper.getMainLooper()) { main.post { start(sid, replay, extra) }; return true }
+        if (!available()) { replay?.finish(); emit(JSONObject().put("type", "error").put("code", 13).put("sid", sid)); return false }
         CrashReport.step(ctx, "phone recogniser: starting (session $sid)")
         release() // the previous session's recogniser is gone: none of its callbacks can arrive any more
         val r = SpeechRecognizer.createSpeechRecognizer(ctx)
-        r.setRecognitionListener(Session(sid))
-        sr = r
+        val session = Session(sid, replay)
+        r.setRecognitionListener(session)
+        sr = r; current = session
         val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
@@ -75,17 +77,40 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
             putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, ctx.packageName)
         }
         extra?.invoke(i)
-        try { r.startListening(i) } catch (e: Throwable) { emit(JSONObject().put("type", "error").put("code", 5).put("sid", sid)) }
+        return try { r.startListening(i); true } catch (e: Throwable) {
+            release()
+            emit(JSONObject().put("type", "error").put("code", 5).put("sid", sid)); false
+        }
     }
 
+    /**
+     * Cancels the current session. Does NOT close a replay source: the recogniser may still have the start request
+     * queued and parcel the descriptor after this returns. The source is closed when the session ends or is released.
+     */
     fun stop() { try { sr?.cancel() } catch (_: Throwable) {} }
 
-    fun release() { stop(); try { sr?.destroy() } catch (_: Throwable) {}; sr = null }
+    /**
+     * Destroys the current recogniser. After destroy() a request still queued in it no longer reaches the service, and
+     * the replay source is closed in a message posted behind anything already queued on the main thread, so it is
+     * never closed while a parcel of it could still be in progress.
+     */
+    fun release() {
+        val old = current
+        stop()
+        try { sr?.destroy() } catch (_: Throwable) {}
+        sr = null; current = null
+        old?.replay?.let { r -> main.post { r.finish() } }
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var current: Session? = null
 
     /** The listener of ONE session: everything it reports is stamped with that session's id. */
-    private inner class Session(private val sid: Int) : RecognitionListener {
+    private inner class Session(private val sid: Int, val replay: ReplaySource<ParcelFileDescriptor>?) : RecognitionListener {
         private var lastLevel = 0L
         private fun out(o: JSONObject) = emit(o.put("sid", sid))
+        /** The service is done with this session (final callback): its replay source can be closed now. */
+        private fun ended() { replay?.finish() }
 
         override fun onReadyForSpeech(params: Bundle?) { out(JSONObject().put("type", "ready")) }
         override fun onBeginningOfSpeech() { out(JSONObject().put("type", "speech")) }
@@ -97,7 +122,7 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
         }
         override fun onBufferReceived(buffer: ByteArray?) {}
         override fun onEndOfSpeech() { out(JSONObject().put("type", "endspeech")) }
-        override fun onError(error: Int) { out(JSONObject().put("type", "error").put("code", error)) }
+        override fun onError(error: Int) { ended(); out(JSONObject().put("type", "error").put("code", error)) }
         override fun onEvent(eventType: Int, params: Bundle?) {}
 
         override fun onPartialResults(partialResults: Bundle?) {
@@ -110,6 +135,7 @@ class RushListener(private val ctx: Context, private val emit: (JSONObject) -> U
             val conf = results?.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
             val a = JSONArray(); alts.forEach { a.put(it) }
             val c = JSONArray(); conf?.forEach { c.put(it.toDouble()) }
+            ended()
             out(JSONObject().put("type", "result").put("alts", a).put("conf", c))
         }
     }
