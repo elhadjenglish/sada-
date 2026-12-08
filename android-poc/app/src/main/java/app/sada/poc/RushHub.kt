@@ -1,6 +1,10 @@
 package app.sada.poc
 
+import android.content.ContentValues
 import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
@@ -25,6 +29,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
     private val work = Handler(worker.looper)
     @Volatile private var current = 0
     private val recDir get() = File(ctx.filesDir, "speechcheck")
+    private val recs by lazy { RecordingStore(recDir) }
 
     private fun ev(sid: Int, type: String) = JSONObject().put("type", type).put("sid", sid)
 
@@ -40,6 +45,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         if (!useSada) { android.start(sid); return }
         val groups = parseGroups(opts.optJSONArray("candidates"))
         val keep = opts.optBoolean("keep", false)
+        val label = opts.optJSONObject("label") // Speech check: what the learner was asked to say (kept with the audio)
         work.post {
             if (current != sid) return@post
             if (!RushEngine.load(ctx, pack)) { // the model could not be loaded: this session uses the phone's recogniser
@@ -55,7 +61,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
                 override fun done(samples: FloatArray, info: RushMic.Info) {
                     work.post {
                         if (current != sid) return@post
-                        val recId = if (keep) store(samples) else null
+                        val recId = if (keep) store(sid, samples, info, label) else null
                         judgeAudio(sid, samples, groups, info, recId)
                     }
                 }
@@ -78,28 +84,65 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         val groups = parseGroups(opts.optJSONArray("candidates"))
         work.post {
             if (!RushEngine.load(ctx, pack)) { emit(ev(sid, "error").put("code", 13).put("why", "speech pack not loaded")); return@post }
-            judgeAudio(sid, samples, groups, RushMic.Info("recording", -60.0, -20.0, 0.0, samples.size * 1000 / SAMPLE_RATE), recId)
+            judgeAudio(sid, samples, groups, RushMic.Info("recording", -60.0, -20.0, 0.0, samples.size * 1000 / SAMPLE_RATE), recId, "replay")
         }
     }
 
-    fun deleteRecordings() { recDir.deleteRecursively() }
+    fun deleteRecordings() { recs.deleteAll() }
 
-    private fun judgeAudio(sid: Int, samples: FloatArray, groups: List<List<String>>, info: RushMic.Info, recId: String?) {
-        val (text, asrMs) = try { RushEngine.transcribe(samples) } catch (e: Throwable) {
-            emit(ev(sid, "error").put("code", 11).put("why", "engine: ${e.message}")); return
+    /**
+     * Speech check: the page's judgement of a kept recording (verdict, the rule that gave it, ...), stored with that
+     * recording's own metadata. False if the recording is gone or the text isn't a JSON object.
+     */
+    fun labelRecording(recId: String, json: String): Boolean = try {
+        val o = JSONObject(json).put("type", "judgement").put("recId", RecordingStore.safeId(recId)).put("at", System.currentTimeMillis())
+        recs.append(recId, o.toString())
+    } catch (_: Throwable) { false }
+
+    /**
+     * Speech check: saves the kept recordings (as WAV) and the results (JSON from the page) in one zip in the phone's
+     * Downloads/Sada folder, so they can be shared for a real-speech benchmark. Returns where it went, or "error: ...".
+     */
+    fun exportRecordings(resultsJson: String): String {
+        val now = java.util.Date()
+        val name = "Sada-speech-check-" + java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(now) + ".zip"
+        val iso = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", java.util.Locale.US).format(now)
+        return try {
+            val (out, where) = if (Build.VERSION.SDK_INT >= 29) {
+                val v = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                    put(MediaStore.MediaColumns.MIME_TYPE, "application/zip")
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/Sada")
+                }
+                val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return "error: could not create the file"
+                (ctx.contentResolver.openOutputStream(uri) ?: return "error: could not open the file") to "Downloads/Sada/$name"
+            } else {
+                val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: return "error: no storage"
+                File(dir, name).outputStream() to File(dir, name).absolutePath
+            }
+            val entries = recs.export(out, resultsJson, iso, SAMPLE_RATE)
+            val missing = entries.count { it.metadata == null }
+            "$where (${entries.size} recordings" + (if (missing > 0) ", $missing without metadata" else "") + ")"
+        } catch (e: Throwable) { "error: ${e.message ?: e.javaClass.simpleName}" }
+    }
+
+    private fun judgeAudio(sid: Int, samples: FloatArray, groups: List<List<String>>, info: RushMic.Info, recId: String?, kind: String = "live") {
+        val a = try { RushEngine.analyze(samples, groups) } catch (e: Throwable) {
+            recId?.let { recs.append(it, analysisLine(sid, kind, null, "engine-error: ${e.message}").toString()) }
+            emit(ev(sid, "error").put("code", 11).put("why", "engine: ${e.message}").also { o -> recId?.let { o.put("recId", it) } }); return
         }
+        // the engine's raw output is kept with the recording even if the page has moved on (then it gets no judgement)
+        recId?.let { recs.append(it, analysisLine(sid, kind, a, if (RushEngine.norm(a.text).isEmpty()) "nothing-recognised" else "result").toString()) }
         if (current != sid) return
-        if (RushEngine.norm(text).isEmpty()) {
+        if (RushEngine.norm(a.text).isEmpty()) {
             emit(ev(sid, "error").put("code", 7).put("why", "nothing recognised").also { e -> recId?.let { e.put("recId", it) } }); return
         }
-        val t0 = SystemClock.elapsedRealtime()
-        val group = RushEngine.pickGroup(text, groups)
+        // raw audio scores: { w: word, p: the word's relative score among its candidate group (0..1, sums to 1 over the
+        // group; NOT a calibrated probability), -1 = unscorable }
         val ac = JSONArray()
-        if (group != null) for ((w, s) in RushEngine.score(ctx, samples, group)) ac.put(JSONObject().put("w", w).put("s", s))
-        val refMs = SystemClock.elapsedRealtime() - t0
-        if (current != sid) return
-        val out = ev(sid, "result").put("alts", JSONArray().put(text)).put("conf", JSONArray()).put("engine", "sada")
-            .put("asrMs", asrMs).put("refereeMs", refMs).put("mic", info.route)
+        for ((w, p) in a.ac) ac.put(JSONObject().put("w", w).put("p", p))
+        val out = ev(sid, "result").put("alts", JSONArray().put(a.text)).put("conf", JSONArray()).put("engine", "sada")
+            .put("engineMode", a.mode).put("asrMs", a.asrMs).put("refereeMs", a.scoreMs).put("mic", info.route)
             .put("snr", Math.round(info.speechDb - info.noiseDb).toInt()).put("peak", Math.round(info.peak * 100) / 100.0)
             .put("speechMs", info.speechMs)
         if (ac.length() > 0) out.put("ac", ac)
@@ -118,15 +161,30 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         return out
     }
 
-    private fun store(samples: FloatArray): String {
-        recDir.mkdirs()
-        // at most 120 recordings (four Speech checks); the oldest go first
-        recDir.listFiles()?.sortedBy { it.lastModified() }?.dropLast(119)?.forEach { it.delete() }
-        val id = "r" + System.currentTimeMillis()
+    /** Speech check: keeps the recording with its capture metadata (what was asked, take, mic, levels). */
+    private fun store(sid: Int, samples: FloatArray, info: RushMic.Info, label: JSONObject?): String {
+        val id = recs.newId()
         val bb = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (v in samples) bb.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())
-        File(recDir, "$id.pcm").writeBytes(bb.array())
+        val line = JSONObject().put("type", "capture").put("schema", RecordingStore.SCHEMA).put("recId", id).put("sid", sid)
+            .put("at", System.currentTimeMillis()).put("sampleRate", SAMPLE_RATE).put("samples", samples.size)
+            .put("durationMs", samples.size * 1000L / SAMPLE_RATE).put("mic", info.route).put("speechMs", info.speechMs)
+            .put("peak", Math.round(info.peak * 1000) / 1000.0).put("speechDb", Math.round(info.speechDb * 10) / 10.0)
+            .put("noiseDb", Math.round(info.noiseDb * 10) / 10.0).put("snrDb", Math.round((info.speechDb - info.noiseDb) * 10) / 10.0)
+            .put("label", label ?: JSONObject.NULL)
+        recs.save(id, bb.array(), line.toString())
         return id
+    }
+
+    private fun analysisLine(sid: Int, kind: String, a: RushEngine.Analysis?, outcome: String): JSONObject {
+        val o = JSONObject().put("type", "analysis").put("sid", sid).put("kind", kind).put("at", System.currentTimeMillis()).put("outcome", outcome)
+        if (a != null) {
+            val sc = JSONArray()
+            for ((w, p) in a.ac) sc.put(JSONObject().put("w", w).put("score", p))
+            o.put("transcript", a.text).put("engineMode", a.mode).put("asrMs", a.asrMs).put("scoreMs", a.scoreMs)
+                .put("rawScores", sc).put("scoreKind", "relative-raw")
+        }
+        return o
     }
 
     private fun readPcm(b: ByteArray): FloatArray {

@@ -1,5 +1,57 @@
 # Speaking Rush: speech recognition and pronunciation judging
 
+> **7 December 2026: audit after the first real-phone Speech check (Infinix X6837, phone microphone).**
+>
+> Root causes found
+> 1. The acoustic referee could not separate words. sherpa-onnx's `KeywordSpotter.createStream(keywords)` ADDS the given
+>    keywords to the spotter's default list (sherpa-onnx v1.12.33, keyword-spotter-transducer-impl.h, CreateStream:
+>    `current_ids.insert(..., keywords_id_ ...)`), and Sada's spotter had all ~300 game words as defaults; Sada also counted
+>    any detection as a detection of the candidate. So both candidates always got the same score: 0.00 or 0.92 (the top of
+>    the threshold search). Seen in the build log for every pair, and on the phone ("both zero").
+> 2. "tree" written as "Three." was Perfect: the judge trusted the transcript alone. The transcript of a single short word
+>    is a guess; on synthetic speech the model wrote the twin as the target in 12 of 432 pair clips (9 of them three/tree).
+> 3. Android's recogniser given the stored recording (EXTRA_AUDIO_SOURCE) answers with empty results on this phone: it
+>    gives no evidence. Speech check now detects this and gives the phone's recogniser a live second take instead.
+>
+> What changed
+> - The referee is replaced. The speech-pack model's raw output (log-probabilities of its 1024 sub-word tokens every
+>   80 ms) is read with ONNX Runtime (sherpa-onnx returns only text). From ONE model pass per word: the text (greedy CTC,
+>   the same text as before) and, for the target, its twins/contrast words and the written word, a RAW relative score for
+>   each word (CTC forced choice: decided by the sounds, no language model, no hint; normalised so the candidate group
+>   sums to 1). These scores are NOT calibrated probabilities: 0.8 does not mean "right 80 % of the time". Kotlin port verified
+>   against the Python reference on the real model (ParakeetScorerTest).
+> - Judge rules with raw audio scores (pronounce.js, same in Free Play, Worlds, Duel and the server replay; cut-offs
+>   chosen by hand on synthetic speech only, tuned and measured on the same clips, not validated on real speech):
+>   text = target -> Perfect only if audio p >= 0.8 (Close 0.5-0.8, "not sure" below);
+>   text = twin/contrast -> Wrong only if audio p(twin) >= 0.98, else "not sure";
+>   garbled text -> Close if audio p(target) >= 0.9. V/F is left to the text rules (audio near chance on synthetic speech).
+>   Without audio scores (phone recogniser, browser, older app) the rules are unchanged.
+> - Duel logs keep only `{w, p}` raw audio scores; an older app's `{w, s}` referee scores are dropped (no evidence).
+> - Speech check: "Save recordings to Downloads" for the real-speech benchmark (see "Speech check export" below).
+>
+> Synthetic speech (Piper LibriTTS-R, 24 speakers, 432 pair clips; pipeline validation, NOT real accuracy), Twins rules:
+> correct speech scored 31.5 % -> 55.1 %; correct speech Wrong 0 % -> 1.4 %; twin said and caught 0 % -> 20.8 %;
+> twin said and scored 5.6 % -> 7.9 % (Perfect 5.6 % -> 4.2 %; "tree" as Perfect 9 -> 6 of 24).
+> Known limit: the forced choice comes from the same model as the text, so when the model hears "three" for "tree" both
+> agree; only real recordings can show how often that happens with a learner's voice.
+>
+> **Speech check export (schema 1).** Every Speech check attempt with the offline engine is labelled BEFORE the
+> microphone opens (run id, attempt id, item, target, rival, the word to say, role target/rival/other, take
+> first/retry, retry cause, chosen mic condition). The app stores that label with the recording itself
+> (`<recId>.pcm` + `<recId>.jsonl`, private app storage): a "capture" line (session id, sample rate, samples, duration,
+> mic route, speech ms, peak, speech/noise dB, SNR), an "analysis" line per engine pass (transcript, rawScores
+> `[{w, score}]`, engine mode, timings, outcome) and a "judgement" line from the page (verdict, rule behind it, text/audio
+> evidence, engine sada / phone-replay, kind live / recheck). The export zip holds `manifest.json` (one entry per WAV
+> naming its `.jsonl`, or `null` + status "missing"), `recordings/<recId>.wav` + `.jsonl`, `results.json` (the page's
+> runs, including phone live second takes, which have no audio) and `README.txt`. Recordings made before this format have
+> no metadata and are reported as missing, never matched to an attempt afterwards. Nothing is uploaded.
+> Benchmark: `python3 android-poc/scripts/bench_recordings.py EXPORT.zip [more.zip] [--split-by run|attempt]
+> [--model MODEL_DIR]`: checks every WAV's metadata (complete / incomplete / ambiguous / missing), reports the phone's
+> recorded verdicts (targets right / Wrong / not sure; rivals caught / accepted as Perfect or Close / not sure) overall, by
+> contrast (p/b, v/f, th), by word and by condition, on a development and an evaluation set kept apart by a stable hash
+> (thresholds may only ever be tuned on the development set).
+
+
 > **December 2026, second update: the Sada speech engine.** On the Android app, Speaking Rush can now listen with an
 > offline engine instead of the phone's recogniser. See "The Sada speech engine" below. The text judge described
 > after it is still used for every result (from either engine), unchanged.

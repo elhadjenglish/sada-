@@ -60,5 +60,7 @@ dependencies {
     implementation 'com.google.mlkit:translate:17.0.3'
     // Speaking Rush speech pack: unpacks the downloaded model archive (.tar.bz2) on the phone.
     implementation 'org.apache.commons:commons-compress:1.26.1'
+    // ONNX Runtime's Java binding (classes only; the runtime library is sherpa-onnx's). Placed by scripts/fetch-sherpa.sh.
+    implementation files('libs/onnxruntime-java.jar')
     testImplementation 'junit:junit:4.13.2'
 }

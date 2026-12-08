@@ -5,3 +5,4 @@ click==8.1.7          # sherpa-onnx-cli command-line interface
 sentencepiece==0.2.0  # BPE tokenizer for the English GigaSpeech keyword model
 pypinyin==0.51.0      # imported by sherpa-onnx's text2token module (used for Chinese models only)
 numpy==1.26.4         # used by kws_check.py
+onnxruntime==1.23.2  # Speaking Rush engine check: runs the speech-pack model like the app does (parakeet_scorer.py)

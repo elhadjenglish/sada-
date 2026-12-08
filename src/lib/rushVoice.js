@@ -72,7 +72,7 @@ export function createRushVoice(onEvent) {
     const withOpts = typeof N.rushStartSession2 === 'function'; // newest app: Sada speech engine + candidate words
     const handler = (e) => {
       if (!e || !e.type) return;
-      const ev = e.type === 'error' ? { type: 'error', kind: classifyNativeError(e.code), code: e.code } : e;
+      const ev = e.type === 'error' ? { type: 'error', kind: classifyNativeError(e.code), code: e.code, ...(e.recId ? { recId: e.recId } : {}) } : e;
       gate.deliver(withSid && e.sid != null ? e.sid : null, ev);
     };
     window.__sadaRush = handler;
@@ -89,14 +89,15 @@ export function createRushVoice(onEvent) {
           else if (withSid) N.rushStartSession(s);
           else N.rushStart();
         } catch { gate.deliver(s, { type: 'error', kind: 'busy', code: 'start' }); }
+        return s; // the session id (Speech check keeps it with the attempt)
       },
-      /** Speech check: judge a kept recording again with an engine ('sada' | 'android'). False if this app can't. */
+      /** Speech check: judge a kept recording again with an engine ('sada' | 'android'). Its session id, false if this app can't. */
       replay: (recId, engine, opts = {}) => {
         if (typeof N.rushReplay !== 'function') return false;
         window.__sadaRush = handler;
         const s = gate.begin();
         try { N.rushReplay(s, String(recId), engine, JSON.stringify(opts || {})); } catch { gate.deliver(s, { type: 'error', kind: 'busy', code: 'start' }); }
-        return true;
+        return s;
       },
       stop: () => { gate.end(); stopNative(); },
       destroy: () => { gate.end(); stopNative(); if (window.__sadaRush === handler) window.__sadaRush = null; },

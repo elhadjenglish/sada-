@@ -8,10 +8,12 @@
 // (the phone's recogniser gets the stored recording through Android 13's audio-source option; if the phone refuses,
 // it gets a second, live take instead and the results say so).
 // Recordings stay in the app's private storage so they can be judged again after an update. Nothing is uploaded.
+// For the real-speech benchmark every attempt is labelled before the microphone opens (run, attempt, what to say, take);
+// the app keeps that label with the recording, and each judgement is added to the same recording (see speechCheck.js).
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui.jsx';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
-import { CHECK_ITEMS, judgeAttempt, metrics, median } from '../lib/speechCheck.js';
+import { CHECK_ITEMS, judgeAttempt, metrics, median, attemptLabel, judgementRecord } from '../lib/speechCheck.js';
 import { listenCandidates } from '../lib/pronounce.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
@@ -45,6 +47,10 @@ export default function SpeechCheck({ onClose }) {
   const step = useRef('main');       // main (first listen) | compare (phone recogniser on the same audio) | second (live 2nd take)
   const useSada = useRef(false);
   const canReplay = useRef(true);
+  const runId = useRef(null);
+  const seq = useRef(0);
+  const cur = useRef(null);   // the attempt being heard: { label, engine, sessionId, recId?, done }
+  const cause = useRef(null); // why the next take of this card is a retry
 
   const item = CHECK_ITEMS[i];
 
@@ -53,6 +59,29 @@ export default function SpeechCheck({ onClose }) {
     let r = rows.current.find((x) => x.n === it.n);
     if (!r) { r = { n: it.n, target: it.target, say: it.say, rival: it.rival || null, said: it.said, mode: it.mode, cat: it.cat }; rows.current = [...rows.current, r]; }
     return r;
+  };
+
+  // a judgement goes into the results and, when there is a recording, into that recording's own metadata
+  const keepAttempt = (r, rec) => {
+    r.attempts = [...(r.attempts || []), rec];
+    if (rec.recId) { try { N?.rushLabelRecording?.(String(rec.recId), JSON.stringify(rec)); } catch {} }
+  };
+  const newLabel = (it, take) => {
+    seq.current += 1;
+    const r = row();
+    const earlier = (r.attempts || []).filter((a) => a.engine !== 'phone-replay' && a.kind !== 'recheck' && a.take !== 'second').length;
+    const t = take || (earlier === 0 ? 'first' : 'retry');
+    return attemptLabel(it, { runId: runId.current, attemptId: `${runId.current}-a${seq.current}`, take: t, tryIndex: t === 'second' ? 0 : earlier,
+      retryCause: t === 'retry' ? (cause.current || 'unknown') : null, condition: micRef.current });
+  };
+  // the attempt being heard ended without an answer (Again, Skip, Stop): it is kept as cancelled, never re-used
+  const cancelPending = (why) => {
+    const c = cur.current;
+    if (!c || c.done) return;
+    c.done = true;
+    const it = CHECK_ITEMS.find((x) => x.n === c.label?.item);
+    const r = it && rows.current.find((x) => x.n === it.n);
+    if (r) { r.attempts = [...(r.attempts || []), { ...judgementRecord(it, c.label, { recId: c.recId }, { engine: c.engine, sessionId: c.sessionId }), reason: `cancelled-${why}` }]; rows.current = [...rows.current]; }
   };
 
   const next = () => {
@@ -65,32 +94,59 @@ export default function SpeechCheck({ onClose }) {
   const listen = () => {
     if (!live.current) return;
     const it = CHECK_ITEMS[idx.current];
-    if (step.current === 'second') { setPrompt('Once more, for the phone’s recogniser'); setState('listening'); voice.current?.start({ engine: 'android' }); return; }
+    if (step.current === 'second') {
+      setPrompt('Once more, for the phone’s recogniser'); setState('listening');
+      const label = newLabel(it, 'second');
+      cur.current = { label, engine: 'android', sessionId: voice.current?.start({ engine: 'android' }) ?? null };
+      return;
+    }
     setPrompt(''); setState('listening');
-    voice.current?.start(useSada.current ? { engine: 'sada', keep: true, candidates: candidatesOf(it) } : { engine: 'android' });
+    const label = newLabel(it);
+    cause.current = null;
+    const sada = useSada.current;
+    cur.current = { label, engine: sada ? 'sada' : 'android', sessionId: null };
+    cur.current.sessionId = voice.current?.start(sada ? { engine: 'sada', keep: true, candidates: candidatesOf(it), label } : { engine: 'android' }) ?? null;
   };
 
   const recordAndroid = (r, e, same) => {
     const a = { alts: e.alts || [], conf: e.conf || [], latencyMs: e.latencyMs ?? null, same };
-    const j = judgeAttempt(CHECK_ITEMS[idx.current], a);
+    const it = CHECK_ITEMS[idx.current];
+    const j = judgeAttempt(it, a);
     r.androidRaw = a; r.android = j.now; r.before = j.before;
+    const c = cur.current;
+    if (c && !c.done) { c.done = true; keepAttempt(r, judgementRecord(it, c.label, { ...a, recId: same ? c.recId : null }, { engine: same ? 'phone-replay' : 'android', sessionId: c.sessionId })); }
   };
 
   const onVoice = (e) => {
     if (!live.current) return;
     const it = CHECK_ITEMS[idx.current];
+    // a result or error from any session but the attempt's own is never attached to it (the gate drops those already)
+    const c = cur.current;
+    const mine = !!c && (c.sessionId == null || e.session == null || e.session === c.sessionId);
     if (e.type === 'speech') setState('hearing');
     else if (e.type === 'endspeech') setState('thinking');
     else if (e.type === 'result') {
       const r = row();
       if (e.engine === 'sada') {
-        const a = { alts: e.alts || [], ac: e.ac, snr: e.snr, mic: e.mic, asrMs: e.asrMs, refereeMs: e.refereeMs, latencyMs: e.latencyMs ?? null, recId: e.recId || null };
+        const a = { alts: e.alts || [], ac: e.ac, snr: e.snr, mic: e.mic, asrMs: e.asrMs, refereeMs: e.refereeMs, latencyMs: e.latencyMs ?? null, recId: e.recId || null, engineMode: e.engineMode ?? null };
         r.sadaRaw = a; r.sada = judgeAttempt(it, a).now;
+        if (mine && !c.done) { c.done = true; keepAttempt(r, judgementRecord(it, c.label, a, { engine: 'sada', sessionId: e.session ?? c.sessionId })); }
         rows.current = [...rows.current];
         setLast({ heard: a.alts[0] || '', verdict: r.sada, engine: 'Sada' });
         // the phone's recogniser on exactly the same recording
-        if (a.recId && canReplay.current && voice.current?.replay) { step.current = 'compare'; setState('comparing'); if (voice.current.replay(a.recId, 'android')) return; }
+        if (a.recId && canReplay.current && voice.current?.replay) {
+          step.current = 'compare'; setState('comparing');
+          const rs = voice.current.replay(a.recId, 'android');
+          if (rs) { cur.current = { label: c?.label ?? null, engine: 'phone-replay', sessionId: typeof rs === 'number' ? rs : null, recId: a.recId }; return; }
+        }
         step.current = 'second'; tries.current = 0; setTimeout(listen, 500); return;
+      }
+      // The phone's recogniser given the stored recording answered with nothing at all (seen on Android 13 with Google's
+      // recogniser): it does not really accept stored audio. Its result would say nothing about the recogniser, so it gets a
+      // live second take instead, from now on.
+      if (step.current === 'compare' && !(e.alts || []).some((x) => String(x).trim())) {
+        if (mine && !c.done) { c.done = true; keepAttempt(row(), judgementRecord(it, c.label, { alts: [], recId: c.recId }, { engine: 'phone-replay', sessionId: c.sessionId })); }
+        canReplay.current = false; step.current = 'second'; tries.current = 0; setTimeout(listen, 400); return;
       }
       recordAndroid(r, e, step.current === 'compare');
       rows.current = [...rows.current];
@@ -99,6 +155,12 @@ export default function SpeechCheck({ onClose }) {
     } else if (e.type === 'error') {
       tries.current += 1;
       const r = row();
+      if (mine && !c.done) {
+        c.done = true;
+        const recId = c.engine === 'phone-replay' ? c.recId : (e.recId || null);
+        keepAttempt(r, { ...judgementRecord(it, c.label, { recId }, { engine: c.engine, sessionId: c.sessionId }), reason: `error-${e.kind}${e.code != null ? `-${e.code}` : ''}` });
+      }
+      cause.current = e.kind === 'neutral' ? 'nothing-heard' : e.kind === 'busy' ? 'busy' : `error-${e.kind}`;
       if (step.current === 'compare') {
         // this phone's recogniser does not take stored audio: from now on it gets a second, live take
         if (String(e.code) === '14' || e.kind === 'technical') canReplay.current = false;
@@ -129,19 +191,21 @@ export default function SpeechCheck({ onClose }) {
     const p = packStatus(); setPack(p);
     useSada.current = p.state === 'ready';
     canReplay.current = true;
+    runId.current = `run${Date.now()}`; seq.current = 0; cur.current = null; cause.current = null;
     rows.current = []; idx.current = 0; setI(0); tries.current = 0; step.current = 'main'; setLast(null);
     live.current = true; setPhase('run'); setTimeout(listen, 500);
   };
   const finish = () => {
     live.current = false; voice.current?.stop(); setState('idle');
     const p = packStatus();
-    const run = { v: 2, at: new Date().toISOString(), mic: micRef.current, kind: support, ua: navigator.userAgent,
+    cancelPending('stopped');
+    const run = { v: 2, runId: runId.current, at: new Date().toISOString(), mic: micRef.current, kind: support, ua: navigator.userAgent,
       engine: useSada.current ? { model: p.model, loadMs: p.loadMs } : null, rows: rows.current };
     const all = [...load(), run];
     save(all); setRuns(all); setPhase('done');
   };
-  const skip = () => { voice.current?.stop(); row().skipped = true; next(); };
-  const redo = () => { voice.current?.stop(); tries.current = 0; step.current = 'main'; setTimeout(listen, 300); };
+  const skip = () => { voice.current?.stop(); cancelPending('skipped'); row().skipped = true; next(); };
+  const redo = () => { voice.current?.stop(); cancelPending('again'); cause.current = 'user-again'; tries.current = 0; step.current = 'main'; setTimeout(listen, 300); };
 
   // judge the kept recordings of the latest run again with the current engine (after an update)
   const [rechecking, setRechecking] = useState(false);
@@ -152,6 +216,12 @@ export default function SpeechCheck({ onClose }) {
     setRechecking(true);
     let k = 0;
     const out = run.rows.map((r) => ({ ...r }));
+    const sids = [];
+    // a recheck judgement belongs to the attempt that made the recording (found by its recording id, never guessed)
+    const origin = (o) => {
+      const a = (o.attempts || []).find((x) => x.engine === 'sada' && x.kind === 'live' && x.recId && x.recId === o.sadaRaw?.recId);
+      return a ? { attemptId: a.attemptId, runId: a.runId, take: a.take } : null;
+    };
     const go = () => {
       if (k >= todo.length) {
         const all = [...load(), { ...run, at: new Date().toISOString(), recheckOf: run.at, rows: out }];
@@ -159,12 +229,17 @@ export default function SpeechCheck({ onClose }) {
       }
       const r = todo[k];
       const it = CHECK_ITEMS.find((x) => x.n === r.n) || r;
-      voice.current.replay(r.sadaRaw.recId, 'sada', { candidates: candidatesOf(it) });
+      sids[k] = voice.current.replay(r.sadaRaw.recId, 'sada', { candidates: candidatesOf(it) });
     };
     voice.current = createRushVoice((e) => {
       if (e.type !== 'result' && e.type !== 'error') return;
       const r = todo[k]; const o = out.find((x) => x.n === r.n);
-      if (e.type === 'result') { o.sadaRaw = { ...o.sadaRaw, alts: e.alts || [], ac: e.ac, snr: e.snr, asrMs: e.asrMs, refereeMs: e.refereeMs }; o.sada = judgeAttempt(CHECK_ITEMS.find((x) => x.n === r.n) || r, o.sadaRaw).now; }
+      const it = CHECK_ITEMS.find((x) => x.n === r.n) || r;
+      const recId = o.sadaRaw.recId;
+      if (e.type === 'result') {
+        o.sadaRaw = { ...o.sadaRaw, alts: e.alts || [], ac: e.ac, snr: e.snr, asrMs: e.asrMs, refereeMs: e.refereeMs, engineMode: e.engineMode ?? null }; o.sada = judgeAttempt(it, o.sadaRaw).now;
+        keepAttempt(o, judgementRecord(it, origin(o), o.sadaRaw, { engine: 'sada', kind: 'recheck', sessionId: e.session ?? sids[k] ?? null }));
+      } else keepAttempt(o, { ...judgementRecord(it, origin(o), { recId }, { engine: 'sada', kind: 'recheck', sessionId: e.session ?? sids[k] ?? null }), reason: `error-${e.kind}` });
       k += 1; setTimeout(go, 50);
     });
     go();
@@ -179,6 +254,12 @@ export default function SpeechCheck({ onClose }) {
     }
   };
   const deleteRecordings = () => { try { N?.rushDeleteRecordings?.(); } catch {} };
+  const [saved, setSaved] = useState('');
+  const canExport = !!(N && typeof N.rushExportRecordings === 'function');
+  const exportRecordings = () => {
+    try { setSaved(String(N.rushExportRecordings(JSON.stringify({ app: 'Sada speech check v2', runs })))); }
+    catch (e) { setSaved(`error: ${e?.message || e}`); }
+  };
 
   if (phase === 'intro') {
     return (
@@ -238,8 +319,10 @@ export default function SpeechCheck({ onClose }) {
         <button className="btn primary" onClick={copy}>{copied ? 'Copied' : 'Copy all results'}</button>
         <button className="btn ghost" onClick={() => setPhase('intro')}>New check</button>
         {latest?.rows?.some((r) => r.sadaRaw?.recId) && <button className="btn ghost" disabled={rechecking} onClick={recheck}>{rechecking ? 'Judging again…' : 'Judge recordings again'}</button>}
+        {canExport && <button className="btn ghost" onClick={exportRecordings}>Save recordings to Downloads</button>}
         <button className="btn ghost" onClick={deleteRecordings}>Delete recordings</button>
       </div>
+      {saved && <p className="fine">{saved.startsWith('error') ? `Could not save: ${saved.slice(7)}` : `Saved: ${saved}. Upload this zip to the chat with Claude for a real-speech benchmark.`}</p>}
       <p className="fine">Paste the copied results into the chat with Claude so the engine can be tuned with your real speech.</p>
     </div>
   );
@@ -274,7 +357,7 @@ function RunSummary({ run }) {
       </table>
       {(latS != null || latA != null) && (
         <p className="fine">Waiting time after you stop speaking (median): {latA != null ? `phone ${(latA / 1000).toFixed(1)} s` : ''}{latA != null && latS != null ? ' · ' : ''}
-          {latS != null ? `Sada ${(latS / 1000).toFixed(1)} s (model ${asr ?? '–'} ms, referee ${ref ?? '–'} ms)` : ''}{run.engine?.loadMs ? ` · engine loaded in ${(run.engine.loadMs / 1000).toFixed(1)} s` : ''}</p>
+          {latS != null ? `Sada ${(latS / 1000).toFixed(1)} s (model ${asr ?? "–"} ms, audio scores ${ref ?? "–"} ms)` : ''}{run.engine?.loadMs ? ` · engine loaded in ${(run.engine.loadMs / 1000).toFixed(1)} s` : ''}</p>
       )}
     </>
   );

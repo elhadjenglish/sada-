@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { evaluate, acPreference, contrastWords, listenCandidates, AC_MARGIN, NOISY_SNR } from '../src/lib/pronounce.js';
+import { evaluate, audioProb, contrastWords, listenCandidates, NOISY_SNR } from '../src/lib/pronounce.js';
 import { judge, unclearText } from '../src/lib/rush.js';
 import { judgeStage } from '../src/lib/worlds.js';
 import { replayDuel, cleanLog, logProblem, duelSchedule } from '../src/lib/battle.js';
@@ -10,44 +10,64 @@ import { rushWords } from '../scripts/rush-keywords.mjs';
 
 const T = (w) => [{ id: 1, word: w }];
 const R = (w) => ({ rivals: [{ word: w, of: 1, ifOtherHeard: 'wrong' }] });
-const ac = (t, st, o, so) => [{ w: t, s: st }, { w: o, s: so }];
+// audio scores from the Sada engine: probability that the recording is each word of the group
+const ac = (t, pt, o, po) => [{ w: t, p: pt }, { w: o, p: po }];
 
-/* ------------------------------------------------------------ acoustic referee */
+/* ------------------------------------------------------------ audio scores (speech model forced choice) */
 
-test('referee preference needs a clear margin; missing or unscorable words give no preference', () => {
-  assert.equal(acPreference(ac('pull', 0.1, 'bull', 0.1 + AC_MARGIN), 'pull', 'bull'), 'other');
-  assert.equal(acPreference(ac('pull', 0.5, 'bull', 0.2), 'pull', 'bull'), 'target');
-  assert.equal(acPreference(ac('pull', 0.3, 'bull', 0.35), 'pull', 'bull'), 'tie');
-  assert.equal(acPreference(ac('pull', -1, 'bull', 0.5), 'pull', 'bull'), null);
-  assert.equal(acPreference(undefined, 'pull', 'bull'), null);
-  assert.equal(acPreference([{ w: 'PULL', s: 0.5 }, { w: 'Bull', s: 0.1 }], 'pull', 'bull'), 'target'); // case does not matter
+test('audio probabilities: read by word, need something to compare with, old referee scores ignored', () => {
+  assert.equal(audioProb(ac('pull', 0.2, 'bull', 0.8), 'bull'), 0.8);
+  assert.equal(audioProb([{ w: 'PULL', p: 0.7 }, { w: 'Bull', p: 0.3 }], 'pull'), 0.7); // case does not matter
+  assert.equal(audioProb(ac('pull', -1, 'bull', 0.5), 'pull'), null);                  // unscorable
+  assert.equal(audioProb([{ w: 'pull', p: 1 }], 'pull'), null);                          // a group of one proves nothing
+  assert.equal(audioProb([{ w: 'pull', s: 0.92 }, { w: 'bull', s: 0.92 }], 'pull'), null); // the old keyword "referee"
+  assert.equal(audioProb(undefined, 'pull'), null);
 });
 
-test('twins: one uncertain "bull" is settled by the audio in both directions', () => {
-  // text alone: not sure (one guess, no confidence)
-  assert.equal(evaluate(T('pull'), ['bull'], [], R('bull')).outcome, 'unclear');
-  // the audio also prefers bull: two engines agree -> Wrong
-  const w = evaluate(T('pull'), ['bull'], [], { ...R('bull'), acoustic: ac('pull', 0.08, 'bull', 0.52) });
+test('regression: "tree" written as "three" is NOT Perfect when the sounds say tree', () => {
+  // the real-phone case: target three, the learner said tree, the transcript came back "Three."
+  const r = evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: ac('three', 0.12, 'tree', 0.88) });
+  assert.equal(r.outcome, 'unclear'); assert.equal(r.reason, 'disagree');
+  // the sounds unsure: Close at most, never Perfect
+  const c = evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: ac('three', 0.6, 'tree', 0.4) });
+  assert.equal(c.hits[0].grade, 'good'); assert.equal(c.hits[0].note, 'audio-unsure');
+  // the sounds agree: Perfect
+  assert.equal(evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: ac('three', 0.93, 'tree', 0.07) }).hits[0].grade, 'perfect');
+  // without audio scores (the phone's recogniser, a browser) the text rules are unchanged
+  assert.equal(evaluate(T('three'), ['Three.'], [0.9], R('tree')).hits[0].grade, 'perfect');
+});
+
+test('twins: the written twin is Wrong only when the sounds are sure too', () => {
+  assert.equal(evaluate(T('pull'), ['bull'], [], R('bull')).outcome, 'unclear');           // text alone: not sure
+  const w = evaluate(T('pull'), ['Bull.'], [], { ...R('bull'), acoustic: ac('pull', 0.01, 'bull', 0.99) });
   assert.equal(w.outcome, 'wrong'); assert.equal(w.by, 'audio'); assert.equal(w.twinOf, 1);
-  // the audio prefers pull: the engines disagree -> not sure, never a penalty
-  const d = evaluate(T('pull'), ['bull'], [0.95], { ...R('bull'), acoustic: ac('pull', 0.6, 'bull', 0.1) });
-  assert.equal(d.outcome, 'unclear'); assert.equal(d.reason, 'disagree');
-  // a tie: the text rules decide (confident text -> Wrong)
-  assert.equal(evaluate(T('pull'), ['bull'], [0.9], { ...R('bull'), acoustic: ac('pull', 0.3, 'bull', 0.3) }).outcome, 'wrong');
+  assert.equal(evaluate(T('pull'), ['Bull.'], [], { ...R('bull'), acoustic: ac('pull', 0.04, 'bull', 0.96) }).outcome, 'unclear'); // < 0.98
+  const d = evaluate(T('pull'), ['Bull.'], [0.95], { ...R('bull'), acoustic: ac('pull', 0.85, 'bull', 0.15) });
+  assert.equal(d.outcome, 'unclear'); assert.equal(d.reason, 'disagree');                 // even with a confident text
 });
 
-test('contrast words without a twin on screen (pen / Ben, three / tree, van / fan)', () => {
-  assert.equal(evaluate(T('pen'), ['Ben'], [], { acoustic: ac('pen', 0.05, 'ben', 0.4) }).outcome, 'wrong');
-  assert.equal(evaluate(T('pen'), ['Ben'], [], { acoustic: ac('pen', 0.5, 'ben', 0.1) }).reason, 'disagree');
-  assert.equal(evaluate(T('three'), ['tree'], [], { acoustic: ac('three', 0.02, 'tree', 0.6) }).contrast, 'th');
-  assert.equal(evaluate(T('van'), ['fan'], [], { acoustic: ac('van', 0.1, 'fan', 0.7) }).outcome, 'wrong');
+test('contrast words without a twin on screen (pen / Ben, three / tree, thick / sick)', () => {
+  assert.equal(evaluate(T('pen'), ['Ben.'], [], { acoustic: ac('pen', 0.02, 'ben', 0.98) }).outcome, 'wrong');
+  assert.equal(evaluate(T('pen'), ['Ben.'], [], { acoustic: ac('pen', 0.5, 'ben', 0.5) }).outcome, 'unclear');
+  assert.equal(evaluate(T('three'), ['Tree.'], [], { acoustic: ac('three', 0.01, 'tree', 0.99) }).contrast, 'th');
+  assert.equal(evaluate(T('thick'), ['Sick.'], [], { acoustic: ac('thick', 0.9, 'sick', 0.1) }).reason, 'disagree');
 });
 
-test('the referee never turns a non-match into points and never overrules a match', () => {
-  // the audio "prefers" the target but the text heard an unrelated word: still no points
-  assert.notEqual(evaluate(T('pen'), ['banana'], [0.9], { acoustic: ac('pen', 0.9, 'ben', 0.0) }).outcome, 'hit');
-  // the text heard the target: Perfect whatever the referee says (it is not even asked on the phone)
-  assert.equal(evaluate(T('pen'), ['pen'], [], { acoustic: ac('pen', 0.0, 'ben', 0.9) }).hits[0].grade, 'perfect');
+test('V/F: the audio is not used (near chance on synthetic speech): text rules decide, never an audio Wrong', () => {
+  assert.equal(evaluate(T('van'), ['Fan.'], [], { ...R('fan'), acoustic: ac('van', 0.0, 'fan', 1.0) }).outcome, 'unclear');
+  assert.equal(evaluate(T('van'), ['Van.'], [], { ...R('fan'), acoustic: ac('van', 0.0, 'fan', 1.0) }).hits[0].grade, 'perfect');
+  assert.equal(audioProb(ac('view', 0.2, 'few', 0.8), 'view'), null);
+  // ...but a v/f word next to another kind of word is still compared ("Den" is not a v/f twin of "van")
+  assert.equal(audioProb([{ w: 'van', p: 0.6 }, { w: 'fan', p: 0.3 }, { w: 'den', p: 0.1 }], 'van'), 0.857);
+});
+
+test('a garbled text gets Close only when the sounds are clearly the target; otherwise not sure', () => {
+  const a3 = [{ w: 'pen', p: 0.93 }, { w: 'ben', p: 0.04 }, { w: 'den', p: 0.03 }];
+  const r = evaluate(T('pen'), ['Den.'], [], { acoustic: a3 });
+  assert.equal(r.outcome, 'hit'); assert.equal(r.hits[0].grade, 'good'); assert.equal(r.hits[0].note, 'audio');
+  assert.equal(evaluate(T('pen'), ['Den.'], [], { acoustic: [{ w: 'pen', p: 0.6 }, { w: 'ben', p: 0.1 }, { w: 'den', p: 0.3 }] }).outcome, 'unclear');
+  // the audio never makes an unrelated, confidently written word count as the target
+  assert.notEqual(evaluate(T('pen'), ['banana'], [0.9], { acoustic: ac('pen', 0.6, 'ben', 0.4) }).outcome, 'hit');
 });
 
 test('too noisy: a recording barely above the room noise cannot prove a mistake', () => {
@@ -59,12 +79,12 @@ test('too noisy: a recording barely above the room noise cannot prove a mistake'
 });
 
 test('the same audio scores give the same verdict in Free Play, Worlds and Duel replay', () => {
-  const a = ac('pen', 0.04, 'ben', 0.45);
+  const a = ac('pen', 0.02, 'ben', 0.98);
   const free = judge(T('pen'), ['Ben'], [], { acoustic: a }).outcome;
   const g = { words: [{ id: 1, word: 'pen', y: 0.4, item: { key: 'k', accept: [] } }] };
   const worlds = judgeStage(g, ['Ben'], [], a).outcome;
   const sched = [{ i: 0, word: 'pen', lane: 0, at: 0, fallMs: 9000, kind: 'plain' }];
-  const rep = replayDuel(sched, [{ t: 1000, alts: ['Ben'], conf: [], ac: [{ w: 'pen', s: 0.04 }, { w: 'ben', s: 0.45 }] }]);
+  const rep = replayDuel(sched, [{ t: 1000, alts: ['Ben'], conf: [], ac: [{ w: 'pen', p: 0.02 }, { w: 'ben', p: 0.98 }] }]);
   assert.deepEqual([free, worlds, rep.wrong ? 'wrong' : 'other'], ['wrong', 'wrong', 'wrong']);
   const noisy = replayDuel(sched, [{ t: 1000, alts: ['hello', 'hollow'], conf: [0.9], snr: 2 }]);
   assert.equal(noisy.wrong, 0); assert.equal(noisy.unclear, 1);
@@ -93,15 +113,18 @@ test('the referee word list for the Android build is up to date and covers every
 /* ------------------------------------------------------------ Duel log with audio scores */
 
 test('Duel log: audio scores and noise level are kept, cleaned and checked', () => {
-  const c = cleanLog([{ t: 10.4, alts: ['Ben'], conf: [], ac: [{ w: 'pen', s: 0.04123, evil: 1 }, { w: 'ben', s: 7 }, { w: 3, s: 1 }], snr: 12.7, extra: 'x' }]);
-  assert.deepEqual(c, [{ t: 10, alts: ['Ben'], conf: [], snr: 13, ac: [{ w: 'pen', s: 0.041 }, { w: 'ben', s: 1 }] }]);
+  const c = cleanLog([{ t: 10.4, alts: ['Ben'], conf: [], ac: [{ w: 'pen', p: 0.04123, evil: 1 }, { w: 'ben', p: 7 }, { w: 3, p: 1 }], snr: 12.7, extra: 'x' }]);
+  assert.deepEqual(c, [{ t: 10, alts: ['Ben'], conf: [], snr: 13, ac: [{ w: 'pen', p: 0.041 }, { w: 'ben', p: 1 }] }]);
+  // an older phone's keyword-referee scores ({ w, s }) carry no word-specific evidence: not kept
+  assert.deepEqual(cleanLog([{ t: 1, alts: ['x'], ac: [{ w: 'pen', s: 0.92 }, { w: 'ben', s: 0.92 }] }]), [{ t: 1, alts: ['x'], conf: [] }]);
   assert.deepEqual(cleanLog([{ t: 1, alts: ['x'] }]), [{ t: 1, alts: ['x'], conf: [] }]); // older phones: unchanged
   assert.equal(logProblem([{ t: 1, alts: ['x'], ac: 'nope' }], 1e9), 'bad audio scores');
   assert.equal(logProblem([{ t: 1, alts: ['x'], ac: Array(9).fill({ w: 'a', s: 1 }) }], 1e9), 'bad audio scores');
   assert.equal(logProblem([{ t: 1, alts: ['x'], snr: 'loud' }], 1e9), 'bad noise level');
-  assert.equal(logProblem([{ t: 1, alts: ['x'], ac: [{ w: 'pen', s: 0.2 }], snr: 9 }], 1e9), null);
+  assert.equal(logProblem([{ t: 1, alts: ['x'], ac: [{ w: 'pen', p: 0.2 }], snr: 9 }], 1e9), null);
+  assert.equal(logProblem([{ t: 1, alts: ['x'], ac: [{ w: 'pen', s: 0.2 }] }], 1e9), null); // older phones still accepted
   const s = duelSchedule(5);
-  const log = [{ t: s[0].at + 300, alts: ['zzz'], conf: [], ac: [{ w: s[0].word, s: 0.3 }] }];
+  const log = [{ t: s[0].at + 300, alts: ['zzz'], conf: [], ac: [{ w: s[0].word, p: 0.3 }, { w: 'x', p: 0.7 }] }];
   assert.deepEqual(replayDuel(s, cleanLog(log)).score, replayDuel(s, cleanLog(JSON.parse(JSON.stringify(log)))).score);
 });
 
@@ -123,7 +146,7 @@ test('bridge: the newest app gets the options (engine, candidates, keep) and can
   assert.deepEqual(calls[0], ['start', 1, { engine: 'sada', keep: true, candidates: [['pull', 'bull']] }]);
   send({ type: 'result', alts: ['bull'], conf: [], ac: [{ w: 'pull', s: 0.1 }], engine: 'sada', snr: 14, recId: 'r1', sid: 1 });
   assert.equal(got.at(-1).engine, 'sada'); assert.equal(got.at(-1).recId, 'r1'); assert.equal(got.at(-1).snr, 14);
-  assert.equal(v.replay('r1', 'android'), true);
+  assert.equal(v.replay('r1', 'android'), 2); // its session id (truthy)
   assert.deepEqual(calls[1], ['replay', 2, 'r1', 'android', {}]);
   send({ type: 'result', alts: ['old'], sid: 1 }); // stale
   send({ type: 'result', alts: ['pull'], conf: [0.9], sid: 2 });
@@ -149,7 +172,7 @@ test('Speech check: each engine column counts only the cards that engine answere
   const tw = CHECK_ITEMS.find((x) => x.target === 'pull' && x.said === 'wrong');
   const rows = [
     { ...it, before: judgeAttempt(it, { alts: ['bull'] }).before, android: judgeAttempt(it, { alts: ['bull'] }).now, sada: judgeAttempt(it, { alts: ['pull'] }).now },
-    { ...tw, before: 'wrong', android: 'wrong', sada: judgeAttempt(tw, { alts: ['bull'], ac: ac('pull', 0.05, 'bull', 0.5) }).now },
+    { ...tw, before: 'wrong', android: 'wrong', sada: judgeAttempt(tw, { alts: ['bull'], ac: ac('pull', 0.01, 'bull', 0.99) }).now },
     { ...it, n: 99, before: 'unclear', android: 'unclear' }, // the Sada engine failed on this card
   ];
   const s = metrics(rows, 'sada'), b = metrics(rows, 'before');

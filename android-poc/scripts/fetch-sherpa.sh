@@ -107,3 +107,24 @@ OUT=app/src/main/jniLibs/arm64-v8a
 rm -rf app/src/main/jniLibs; mkdir -p "$OUT"
 cp "$(dirname "$JNI")"/*.so "$OUT"/
 ls -la "$OUT"
+
+# Speaking Rush scores words from the speech model's raw output with ONNX Runtime's Java binding. The APK keeps ONE
+# ONNX Runtime library (sherpa-onnx's libonnxruntime.so above); only the binding (Java classes + its JNI glue) is added.
+# The binding must not be newer than that runtime (ONNX Runtime's C API is backwards compatible, not forwards).
+echo "== ONNX Runtime Java binding"
+[ -f "$OUT/libonnxruntime.so" ] || { echo "::error::sherpa-onnx's libonnxruntime.so is missing"; exit 1; }
+RT_VER=$(strings "$OUT/libonnxruntime.so" | grep -E '^1\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)
+echo "sherpa-onnx ships ONNX Runtime ${RT_VER:-unknown}"
+ORT_JAVA=""
+for v in $RT_VER 1.23.2 1.23.1 1.23.0 1.22.0; do
+  if [ -n "$RT_VER" ] && [ "$(printf '%s\n%s\n' "$v" "$RT_VER" | sort -V | tail -1)" != "$RT_VER" ]; then continue; fi
+  if curl -fsSL --retry 3 -o "$WORK/ort.aar" "https://repo1.maven.org/maven2/com/microsoft/onnxruntime/onnxruntime-android/$v/onnxruntime-android-$v.aar"; then ORT_JAVA=$v; break; fi
+done
+[ -n "$ORT_JAVA" ] || { echo "::error::Could not download the ONNX Runtime Android binding"; exit 1; }
+echo "Using onnxruntime-android $ORT_JAVA binding with runtime ${RT_VER:-unknown}"
+rm -rf "$WORK/ort"; mkdir -p "$WORK/ort"; unzip -q "$WORK/ort.aar" -d "$WORK/ort"
+[ -f "$WORK/ort/jni/arm64-v8a/libonnxruntime4j_jni.so" ] || { echo "::error::libonnxruntime4j_jni.so missing from the binding"; exit 1; }
+cp "$WORK/ort/jni/arm64-v8a/libonnxruntime4j_jni.so" "$OUT"/
+mkdir -p app/libs; cp "$WORK/ort/classes.jar" app/libs/onnxruntime-java.jar
+unzip -l app/libs/onnxruntime-java.jar | grep -q 'ai/onnxruntime/OrtSession.class' || { echo "::error::ONNX Runtime Java classes missing"; exit 1; }
+ls -la "$OUT" app/libs

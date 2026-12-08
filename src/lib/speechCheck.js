@@ -5,7 +5,7 @@ import { judge } from './rush.js';
 import { judgeStage } from './worlds.js';
 import { judgeLegacy, judgeStageLegacy } from './judgeLegacy.js';
 import { pronounce } from './lexicon.js';
-import { words } from './pronounce.js';
+import { words, audioProb } from './pronounce.js';
 
 /** perfect | close | wrong | unclear */
 export const verdictOf = (r) => (r.outcome === 'hit' ? (r.hits[0]?.grade === 'perfect' ? 'perfect' : 'close') : r.outcome);
@@ -99,3 +99,79 @@ export const judgeAttempt = (item, a) => judgeBoth({ ...item, alts: a.alts || []
 
 /** Median of numbers (null if none). */
 export const median = (xs) => { const v = xs.filter((x) => typeof x === 'number').sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
+
+/* ------------------------------------------------- the on-phone Speech check: recordings for a real benchmark */
+// Every attempt gets a label before the microphone opens; the app stores it WITH that recording, and the judgement is
+// added to the same recording later, so a WAV never has to be matched to an attempt afterwards.
+// The audio scores are raw: each candidate's model score normalised within its candidate group (they sum to 1 over the
+// group). They are NOT calibrated probabilities, so they are exported as rawScores and never as percentages.
+
+export const SCORE_KIND = 'relative-raw';
+
+/** target: the learner said the word on screen; rival: its twin on purpose; other: an unrelated word on purpose. */
+export const roleOf = (item) => (item.say === item.target ? 'target' : item.rival && item.say === item.rival ? 'rival' : 'other');
+
+/** { w, p } audio scores -> [{ w, score }] (only well-formed entries; -1 = the model could not score the word). */
+export const rawScores = (ac) => (Array.isArray(ac) ? ac.filter((a) => a && typeof a.w === 'string' && typeof a.p === 'number').map((a) => ({ w: a.w, score: a.p })) : []);
+
+/** The label kept with a recording: who/what/which take. take: first | retry | second (phone recogniser, live). */
+export function attemptLabel(item, { runId, attemptId, take, tryIndex = 0, retryCause = null, condition = null }) {
+  return {
+    schema: 1, runId, attemptId, item: item.n, target: item.target, rival: item.rival || null, say: item.say,
+    role: roleOf(item), cat: item.cat, mode: item.mode, take, tryIndex, retryCause, condition,
+  };
+}
+
+const HIT_RULE = {
+  '': 'text-exact', 'same-sound': 'text-same-sound', 'audio-unsure': 'text-match-audio-unsure', unsure: 'text-match-low-confidence',
+  clipped: 'text-near', close: 'text-near', second: 'text-second-guess', twin: 'twin-accepted-as-close', audio: 'audio-credit-text-garbled',
+};
+const UNCLEAR_RULE = {
+  disagree: 'text-audio-disagree', 'twin-unsure': 'insufficient-evidence-twin', unsure: 'insufficient-evidence',
+  nothing: 'no-transcript', filler: 'filler-only', noisy: 'too-noisy',
+};
+
+/** The rule behind a verdict, from the judge's detail. */
+export function reasonOf(detail) {
+  if (!detail || !detail.outcome) return 'unknown';
+  if (detail.outcome === 'hit') { const n = detail.hits?.[0]?.note ?? ''; return HIT_RULE[n] || `hit-${n}`; }
+  if (detail.outcome === 'wrong') return detail.by === 'audio' ? 'audio-confirms-other-word' : 'text-heard-other-word';
+  return UNCLEAR_RULE[detail.reason] || `unclear-${detail.reason || 'unknown'}`;
+}
+
+const norm1 = (t) => { const w = words(String(t || '')); return w.length === 1 ? w[0] : null; };
+
+/** What the transcript and the raw audio scores each pointed at (descriptive only, no thresholds). */
+export function evidenceOf(item, transcript, ac) {
+  const sc = rawScores(ac).filter((a) => a.score >= 0);
+  const top = sc.length >= 2 ? sc.reduce((a, b) => (b.score > a.score ? b : a)) : null;
+  const usable = audioProb(ac, item.target, item.target) !== null;
+  const tw = norm1(transcript);
+  const aw = top ? norm1(top.w) : null;
+  return {
+    transcriptWord: tw, audioTop: aw, audioTopScore: top ? top.score : null,
+    targetScore: (sc.find((a) => norm1(a.w) === norm1(item.target)) || {}).score ?? null,
+    audioUsedByJudge: usable,
+    agreement: !usable ? 'no-usable-audio' : !tw || !aw ? 'n/a' : tw === aw ? 'agree' : 'disagree',
+  };
+}
+
+/**
+ * One judgement of one attempt, as stored with its recording and in the results.
+ * a: { alts, conf, ac, snr, mic, engineMode, asrMs, refereeMs, latencyMs, recId }
+ */
+export function judgementRecord(item, label, a, { engine, kind = 'live', sessionId = null } = {}) {
+  const alts = a.alts || [];
+  const hasText = alts.some((x) => String(x).trim());
+  const j = hasText ? judgeAttempt(item, a) : null;
+  return {
+    attemptId: label?.attemptId ?? null, runId: label?.runId ?? null, sessionId, engine, kind, take: label?.take ?? null,
+    target: item.target, say: item.say, role: roleOf(item),
+    transcript: alts[0] ?? null, alts,
+    rawScores: rawScores(a.ac), scoreKind: SCORE_KIND,
+    verdict: j ? j.now : null, reason: j ? reasonOf(j.detail) : (engine === 'phone-replay' ? 'phone-replay-empty' : 'no-transcript'),
+    evidence: evidenceOf(item, alts[0], a.ac),
+    engineMode: a.engineMode ?? null, mic: a.mic ?? null, snrDb: typeof a.snr === 'number' ? a.snr : null,
+    asrMs: a.asrMs ?? null, scoreMs: a.refereeMs ?? null, latencyMs: a.latencyMs ?? null, recId: a.recId ?? null,
+  };
+}

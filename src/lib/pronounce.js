@@ -185,29 +185,43 @@ function distinctGuesses(alts) {
   return out;
 }
 
-/* ----------------------------------------------------------- acoustic referee */
+/* ----------------------------------------------------------- audio scores */
 
-// The Sada speech engine (Android, offline) can also score the AUDIO against a few candidate words with its
-// keyword model: ac = [{ w: 'pull', s: 0.41 }, { w: 'bull', s: 0.12 }], s = the model's probability (0..1) for that
-// word, or -1 when it could not score it. It is used only to settle a target-vs-twin decision:
-//   the audio clearly prefers the other word  -> confirms the mistake (Wrong)
-//   the audio clearly prefers the target      -> the text and the audio disagree: "not sure", never a penalty
-//   no clear preference                       -> the text rules decide, as before
-// It never turns a non-match into points, so it can't make the game accept mistakes.
-export const AC_MARGIN = 0.15;
-const acScore = (ac, word) => {
+// The Sada speech engine (Android, offline) scores the AUDIO itself: ac = [{ w: 'three', p: 0.91 }, { w: 'tree', p: 0.09 }],
+// p = word w's RAW relative score within its candidate group (the target, its twins and contrast words, and the word the
+// engine wrote): the speech model's own likelihood of the word (CTC forced choice: decided by the sounds, no language
+// model, no hint), normalised so the group sums to 1. It is NOT a calibrated probability: 0.8 does not mean "right 80 %
+// of the time". -1 = could not be scored.
+// Entries without p (older apps sent { w, s } from a keyword-model "referee" that gave every candidate the same score)
+// are ignored.
+// Rules (cut-offs on the raw score, chosen by hand on synthetic speech only; not validated on real recordings):
+//   the text is the target         Perfect only if the audio agrees (p >= 0.8); Close if 0.5-0.8; "not sure" below
+//   the text is the twin / contrast Wrong only if the audio strongly favours the twin (p(twin) >= 0.98); else "not sure"
+//   the text is something else      Close if the audio strongly favours the target (p >= 0.9); otherwise the text rules
+export const AUDIO = { PERFECT: 0.8, CLOSE: 0.5, CREDIT: 0.9, WRONG: 0.98 };
+// Contrasts the audio scores may decide. V/F is left to the text rules for now: on synthetic speech the model's
+// v/f choice was near chance (about 60 % right), so it is not evidence (to be re-checked on real recordings).
+export const AUDIO_CONTRASTS = new Set(['p/b', 'th']);
+const firstPron = (w) => pronounce(words(w)[0] || '').prons[0];
+/** True when the audio may compare [word] with [target]: not a difference in a contrast the audio can't judge. */
+function audioUsable(target, word) {
+  if (!target || words(target).join(' ') === words(word).join(' ')) return true;
+  const c = classify(firstPron(target), firstPron(word));
+  return !(c.kind === 'contrast' && c.contrasts.length && c.contrasts.every((x) => !AUDIO_CONTRASTS.has(x)));
+}
+/**
+ * Raw relative score of [word], among the scored words the audio may compare with [target] (renormalised when some
+ * are left out; not a calibrated probability). Null when there is nothing to compare with.
+ */
+export function audioProb(ac, word, target = word) {
   if (!Array.isArray(ac)) return null;
+  const scored = ac.filter((x) => x && typeof x.w === 'string' && typeof x.p === 'number' && x.p >= 0 && audioUsable(target, x.w));
+  if (scored.length < 2) return null; // a relative score needs something to compare with
   const key = words(word).join(' ');
-  const e = ac.find((x) => x && typeof x.w === 'string' && words(x.w).join(' ') === key);
-  return e && typeof e.s === 'number' && e.s >= 0 ? e.s : null;
-};
-/** 'other' | 'target' | 'tie' | null (not scored) */
-export function acPreference(ac, target, other) {
-  const st = acScore(ac, target), so = acScore(ac, other);
-  if (st == null || so == null) return null;
-  if (so - st >= AC_MARGIN) return 'other';
-  if (st - so >= AC_MARGIN) return 'target';
-  return 'tie';
+  const e = scored.find((x) => words(x.w).join(' ') === key);
+  if (!e) return null;
+  const z = scored.reduce((a, x) => a + x.p, 0);
+  return z > 0 ? Math.round((e.p / z) * 1000) / 1000 : null;
 }
 
 // Words that differ from a target only by a practised contrast (pen -> ben, three -> tree): the acoustic referee
@@ -255,7 +269,7 @@ const SHORT = 3; // targets of 3 phonemes or fewer ("pen", "tea", "pull") are wh
  * Judges recogniser guesses against the words on screen.
  * targets: [{ id, word, accept? }]
  * opts.rivals: twin decoys on screen [{ word, accept?, of: targetId, ifOtherHeard: 'wrong'|'close' }]
- * opts.acoustic: the Sada engine's audio scores [{ w, s }] (see acPreference), or nothing
+ * opts.acoustic: the Sada engine's audio scores [{ w, p }] (see audioProb), or nothing
  * opts.snr: speech-to-noise ratio of the recording in dB (Sada engine), or nothing
  * Returns { outcome: 'hit'|'wrong'|'unclear', hits: [{ id, grade: 'perfect'|'good', note, heardAs }], heard,
  *           reason, aim?, twinOf?, contrast? }
@@ -288,11 +302,14 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
 
   // 1) hits
   const hits = [];
+  let disagree = null;
   for (const { t, m } of table) {
     const m0 = m[0];
     if (m0.kind === 'same') {
-      const unsure = c0 !== null && c0 < 0.5;
-      hits.push({ id: t.id, grade: unsure ? 'good' : 'perfect', note: unsure ? 'unsure' : (m0.spelled ? '' : 'same-sound') });
+      const pa = audioProb(opts.acoustic, t.word);
+      if (pa !== null && pa < AUDIO.CLOSE) { disagree = disagree || t; continue; } // the text says target, the sounds don't
+      const unsure = (c0 !== null && c0 < 0.5) || (pa !== null && pa < AUDIO.PERFECT);
+      hits.push({ id: t.id, grade: unsure ? 'good' : 'perfect', note: unsure ? (pa !== null && pa < AUDIO.PERFECT ? 'audio-unsure' : 'unsure') : (m0.spelled ? '' : 'same-sound') });
       continue;
     }
     if (m0.kind === 'near') { hits.push({ id: t.id, grade: 'good', note: m0.clipped ? 'clipped' : 'close', heardAs: top.text }); continue; }
@@ -307,6 +324,7 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
     }
   }
   if (hits.length) return { outcome: 'hit', hits, heard };
+  if (disagree) return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: disagree.id };
 
   const strongConf = (min) => c0 !== null && c0 >= min;
   if (c0 !== null && c0 < 0.4) return { outcome: 'unclear', reason: 'unsure', hits: [], heard };
@@ -317,9 +335,12 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
     if (!t || matchGuess(d.word, top.text, d.accept || []).kind !== 'same') continue;
     const contrast = classify(pronounce(norm(t.word).split(' ')[0]).prons[0], pronounce(norm(d.word).split(' ')[0]).prons[0]).contrasts[0];
     if (d.ifOtherHeard === 'close') return { outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: 'twin', heardAs: d.word }], heard };
-    const pref = acPreference(opts.acoustic, t.word, d.word);
-    if (pref === 'other') return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast, by: 'audio' };
-    if (pref === 'target') return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: t.id, contrast };
+    const pw = audioProb(opts.acoustic, d.word, t.word);
+    if (pw !== null) { // the sounds decide whether the text's "twin" is a real mistake
+      if (pw >= AUDIO.WRONG) return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast, by: 'audio' };
+      const pt = audioProb(opts.acoustic, t.word, t.word);
+      return { outcome: 'unclear', reason: pt !== null && pt >= AUDIO.PERFECT ? 'disagree' : 'twin-unsure', hits: [], heard, aim: t.id, contrast };
+    }
     const support = guesses.filter((g) => {
       const toRival = matchGuess(d.word, g.text, d.accept || []).kind;
       const toTarget = matchGuess(t.word, g.text, t.accept || []).kind;
@@ -334,14 +355,22 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
   const near = ranked[0];
   if (near && near.m[0].kind === 'contrast') {
     const heardWord = words(top.text).find((w) => classify(pronounce(words(near.t.word)[0] || '').prons[0], pronounce(w).prons[0]).kind === 'contrast');
-    const pref = heardWord ? acPreference(opts.acoustic, near.t.word, heardWord) : null;
-    if (pref === 'other') return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0], by: 'audio' };
-    if (pref === 'target') return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
+    const pw = heardWord ? audioProb(opts.acoustic, heardWord, near.t.word) : null;
+    if (pw !== null) {
+      if (pw >= AUDIO.WRONG) return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0], by: 'audio' };
+      const pt = audioProb(opts.acoustic, near.t.word);
+      return { outcome: 'unclear', reason: pt !== null && pt >= AUDIO.PERFECT ? 'disagree' : 'unsure', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
+    }
     const want = near.m[0].contrasts.join();
     const support = near.m.filter((x) => x.kind === 'contrast' && x.contrasts.join() === want).length;
     if (strongConf(0.7) || support >= 2) return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
     return { outcome: 'unclear', reason: 'unsure', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
   }
+
+  // 3b) the text is garbled ("Den", "Then.") but the sounds are clearly the target: partial credit, never Perfect
+  const credited = targets.map((t) => ({ t, p: audioProb(opts.acoustic, t.word) })).filter((x) => x.p !== null && x.p >= AUDIO.CREDIT)
+    .sort((a, b) => b.p - a.p)[0];
+  if (credited) return { outcome: 'hit', hits: [{ id: credited.t.id, grade: 'good', note: 'audio', heardAs: top.text }], heard };
 
   // 4) an unrelated word: Wrong only on strong evidence (short targets need more)
   const shortest = Math.min(...targets.map((t) => phrasePhones(words(t.word)).prons[0].length));

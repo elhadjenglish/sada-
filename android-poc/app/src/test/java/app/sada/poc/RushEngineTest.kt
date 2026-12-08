@@ -1,27 +1,26 @@
 package app.sada.poc
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RushEngineTest {
     private val groups = listOf(listOf("pull", "bull"), listOf("van", "fan"), listOf("three", "tree", "free"))
 
-    @Test fun nothingToScoreWhenTheTargetWasHeard() {
-        assertNull(RushEngine.pickGroup("Pull.", groups))
-        assertNull(RushEngine.pickGroup("", groups))
-        assertNull(RushEngine.pickGroup("banana", groups)) // nothing close: no referee
+    @Test fun theWrittenWordCompetesInEveryGroup() {
+        assertEquals(listOf(listOf("pull", "bull", "den"), listOf("van", "fan", "den"), listOf("three", "tree", "free", "den")),
+            RushEngine.scoringGroups("Den.", groups))
     }
 
-    @Test fun picksTheGroupOfTheHeardTwin() {
-        assertEquals(listOf("pull", "bull"), RushEngine.pickGroup("Bull.", groups))
-        assertEquals(listOf("van", "fan"), RushEngine.pickGroup("fan", groups))
-        assertEquals(listOf("three", "tree", "free"), RushEngine.pickGroup("Tree!", groups))
+    @Test fun aWordAlreadyInTheGroupIsNotAddedTwice() {
+        assertEquals(listOf("three", "tree", "free"), RushEngine.scoringGroups("Three.", groups)[2])
+        assertEquals(listOf("pull", "bull"), RushEngine.scoringGroups("Bull!", groups)[0])
     }
 
-    @Test fun picksTheClosestGroupForNearMisses() {
-        assertEquals(listOf("pull", "bull"), RushEngine.pickGroup("bowl", groups)) // one letter from bull
-        assertEquals(listOf("van", "fan"), RushEngine.pickGroup("the fun", groups))
+    @Test fun phrasesEmptyTextAndSingleWordGroups() {
+        assertEquals(groups, RushEngine.scoringGroups("I'm proud of you", groups)) // several words: nothing added
+        assertEquals(groups, RushEngine.scoringGroups("", groups))
+        assertEquals(listOf(listOf("egg", "ag")), RushEngine.scoringGroups("Ag", listOf(listOf("egg"))))
+        assertEquals(emptyList<List<String>>(), RushEngine.scoringGroups("egg", listOf(listOf("egg"))))
     }
 
     @Test fun normalisesLikeThePage() {

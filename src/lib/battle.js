@@ -67,7 +67,7 @@ export function logProblem(log, nowT = Infinity, tolerance = 3000) {
     if (!Array.isArray(u.alts) || u.alts.length > 5 || u.alts.some((a) => typeof a !== 'string' || a.length > 80)) return 'bad words';
     if (u.conf != null && (!Array.isArray(u.conf) || u.conf.length > 5 || u.conf.some((c) => typeof c !== 'number'))) return 'bad confidence';
     if (u.snr != null && (typeof u.snr !== 'number' || !Number.isFinite(u.snr))) return 'bad noise level';
-    if (u.ac != null && (!Array.isArray(u.ac) || u.ac.length > 8 || u.ac.some((x) => !x || typeof x.w !== 'string' || x.w.length > 40 || typeof x.s !== 'number'))) return 'bad audio scores';
+    if (u.ac != null && (!Array.isArray(u.ac) || u.ac.length > 8 || u.ac.some((x) => !x || typeof x.w !== 'string' || x.w.length > 40 || (typeof x.p !== 'number' && typeof x.s !== 'number')))) return 'bad audio scores';
   }
   return null;
 }
@@ -79,8 +79,9 @@ export const cleanLog = (log) => (Array.isArray(log) ? log : []).slice(0, MAX_LO
   conf: (Array.isArray(u?.conf) ? u.conf : []).slice(0, 5).map(Number).filter(Number.isFinite),
   ...(Number.isFinite(Number(u?.snr)) && u?.snr != null ? { snr: Math.max(-20, Math.min(80, Math.round(Number(u.snr)))) } : {}),
   // audio scores from the Sada speech engine (optional): part of the log, so the server replays the same verdict
-  ...(Array.isArray(u?.ac) && u.ac.length ? { ac: u.ac.slice(0, 8).filter((x) => x && typeof x.w === 'string' && Number.isFinite(Number(x.s)))
-    .map((x) => ({ w: String(x.w).slice(0, 40), s: Math.max(-1, Math.min(1, Math.round(Number(x.s) * 1000) / 1000)) })) } : {}),
+  // only { w, p } raw audio scores are kept: { w, s } entries from older apps carried no word-specific evidence
+  ...(Array.isArray(u?.ac) && u.ac.some((x) => x && typeof x.p === 'number') ? { ac: u.ac.slice(0, 8).filter((x) => x && typeof x.w === 'string' && typeof x.p === 'number' && Number.isFinite(x.p))
+    .map((x) => ({ w: String(x.w).slice(0, 40), p: Math.max(-1, Math.min(1, Math.round(Number(x.p) * 1000) / 1000)) })) } : {}),
 }));
 
 /**
