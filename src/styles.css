@@ -724,6 +724,15 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .scheck-last { margin: 0; min-height: 22px; color: #fff; text-align: center; font-size: 15px; }
 .scheck-last span { color: rgba(255,255,255,.55); font-size: 13px; }
 .scheck-btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.scheck-truth { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 100%; }
+.scheck-truth p { margin: 0; color: rgba(255,255,255,.7); font-size: 13px; text-align: center; }
+.scheck-truth-btns { display: flex; gap: 6px; justify-content: center; flex-wrap: wrap; }
+.scheck-truth .chip { font-size: 13px; padding: 5px 10px; }
+.scheck-truth-other { display: flex; gap: 6px; justify-content: center; }
+.scheck-truth-other input { min-width: 0; width: 160px; padding: 6px 10px; border-radius: 10px; border: 1px solid rgba(255,255,255,.35); background: rgba(255,255,255,.08); color: #fff; font: inherit; }
+.scheck-truth-list { width: 100%; max-width: 420px; color: #fff; }
+.scheck-truth-list summary { cursor: pointer; font-weight: 700; text-align: center; padding: 6px 0; }
+.scheck-truth-row { padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.12); }
 .scheck .btn.ghost { color: #fff; border-color: rgba(255,255,255,.35); background: transparent; }
 .scheck-table { width: 100%; max-width: 420px; border-collapse: collapse; color: #fff; font-size: 14px; }
 .scheck-table th, .scheck-table td { padding: 7px 6px; border-bottom: 1px solid rgba(255,255,255,.12); text-align: right; }

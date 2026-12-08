@@ -100,6 +100,25 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
     } catch (_: Throwable) { false }
 
     /**
+     * Speech check: what the learner says they actually said (user-confirmed ground truth), stored with that recording
+     * as a "truth" line; a correction is a newer line. Diagnostics and benchmark only: nothing in the judge or the
+     * games reads it. status: as-asked | other (said = typed text) | unknown (said = null). False if malformed.
+     */
+    fun truthRecording(recId: String, json: String): Boolean = try {
+        val o = JSONObject(json)
+        val status = o.optString("status")
+        val said = if (o.isNull("said")) null else o.optString("said").trim()
+        val ok = o.optString("attemptId").isNotEmpty() && when (status) {
+            "as-asked", "other" -> !said.isNullOrEmpty() && said.length <= 120
+            "unknown" -> said == null
+            else -> false
+        }
+        if (!ok) false
+        else recs.append(recId, o.put("type", "truth").put("source", "user").put("recId", RecordingStore.safeId(recId))
+            .put("at", System.currentTimeMillis()).toString())
+    } catch (_: Throwable) { false }
+
+    /**
      * Speech check: saves the kept recordings (as WAV) and the results (JSON from the page) in one zip in the phone's
      * Downloads/Sada folder, so they can be shared for a real-speech benchmark. Returns where it went, or "error: ...".
      */

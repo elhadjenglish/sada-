@@ -10,10 +10,12 @@
 // Recordings stay in the app's private storage so they can be judged again after an update. Nothing is uploaded.
 // For the real-speech benchmark every attempt is labelled before the microphone opens (run, attempt, what to say, take);
 // the app keeps that label with the recording, and each judgement is added to the same recording (see speechCheck.js).
+// After a card you can say what you actually said (optional, never blocks the run, can be changed on the results
+// screen). That answer is stored with the recording for the benchmark only; no verdict or score ever reads it.
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui.jsx';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
-import { CHECK_ITEMS, judgeAttempt, metrics, median, attemptLabel, judgementRecord } from '../lib/speechCheck.js';
+import { CHECK_ITEMS, judgeAttempt, metrics, median, attemptLabel, judgementRecord, truthLabelable, truthRecord } from '../lib/speechCheck.js';
 import { listenCandidates } from '../lib/pronounce.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
@@ -26,6 +28,38 @@ const LABEL = { perfect: 'Perfect', close: 'Close', wrong: 'Wrong', unclear: 'No
 const candidatesOf = (it) => listenCandidates([{ id: 1, word: it.target }], it.rival ? [{ word: it.rival, of: 1 }] : []);
 const N = typeof window !== 'undefined' ? window.SadaNative : null;
 
+/** Stores what the learner actually said with that attempt's recording. -> the record, or null if not usable. */
+function storeTruth(attempt, status, text) {
+  const rec = truthRecord(attempt, status, text);
+  if (!rec) return null;
+  let stored = false;
+  try { stored = !!N?.rushTruthRecording?.(String(attempt.recId), JSON.stringify(rec)); } catch {}
+  return { ...rec, stored };
+}
+
+function TruthPicker({ attempt, onAnswer }) {
+  const [typing, setTyping] = useState(false);
+  const [text, setText] = useState('');
+  const t = attempt.truth;
+  const now = !t ? null : t.status === 'unknown' ? 'not sure' : `“${t.said}”`;
+  return (
+    <div className="scheck-truth">
+      <p>{now ? <>You said {now}{t.stored === false ? ' (not saved with the recording)' : ''}</> : 'What did you actually say? (optional)'}</p>
+      <div className="scheck-truth-btns">
+        <button className={`chip${t?.status === 'as-asked' ? ' on' : ''}`} onClick={() => { setTyping(false); onAnswer('as-asked'); }}>I said “{attempt.say}”</button>
+        <button className={`chip${t?.status === 'other' || typing ? ' on' : ''}`} onClick={() => { setText(t?.status === 'other' ? t.said : ''); setTyping(true); }}>Something else</button>
+        <button className={`chip${t?.status === 'unknown' ? ' on' : ''}`} onClick={() => { setTyping(false); onAnswer('unknown'); }}>Not sure</button>
+      </div>
+      {typing && (
+        <form className="scheck-truth-other" onSubmit={(e) => { e.preventDefault(); if (onAnswer('other', text)) setTyping(false); }}>
+          <input value={text} onChange={(e) => setText(e.target.value)} maxLength={80} placeholder="What you said" aria-label="What you actually said" autoFocus />
+          <button className="btn ghost" type="submit" disabled={!text.trim()}>Save</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
 export default function SpeechCheck({ onClose }) {
   const support = rushVoiceSupport();
   const [phase, setPhase] = useState('intro'); // intro | run | done
@@ -36,6 +70,7 @@ export default function SpeechCheck({ onClose }) {
   const [state, setState] = useState('idle'); // idle | listening | hearing | thinking | comparing
   const [prompt, setPrompt] = useState('');
   const [last, setLast] = useState(null);
+  const [ask, setAsk] = useState(null); // the last labellable attempt of this run (what did you actually say?)
   const [runs, setRuns] = useState(load);
   const [copied, setCopied] = useState(false);
   const [pack, setPack] = useState(() => packStatus());
@@ -130,7 +165,12 @@ export default function SpeechCheck({ onClose }) {
       if (e.engine === 'sada') {
         const a = { alts: e.alts || [], ac: e.ac, snr: e.snr, mic: e.mic, asrMs: e.asrMs, refereeMs: e.refereeMs, latencyMs: e.latencyMs ?? null, recId: e.recId || null, engineMode: e.engineMode ?? null };
         r.sadaRaw = a; r.sada = judgeAttempt(it, a).now;
-        if (mine && !c.done) { c.done = true; keepAttempt(r, judgementRecord(it, c.label, a, { engine: 'sada', sessionId: e.session ?? c.sessionId })); }
+        if (mine && !c.done) {
+          c.done = true;
+          const rec = judgementRecord(it, c.label, a, { engine: 'sada', sessionId: e.session ?? c.sessionId });
+          keepAttempt(r, rec);
+          if (truthLabelable(rec)) setAsk(rec);
+        }
         rows.current = [...rows.current];
         setLast({ heard: a.alts[0] || '', verdict: r.sada, engine: 'Sada' });
         // the phone's recogniser on exactly the same recording
@@ -191,7 +231,7 @@ export default function SpeechCheck({ onClose }) {
     const p = packStatus(); setPack(p);
     useSada.current = p.state === 'ready';
     canReplay.current = true;
-    runId.current = `run${Date.now()}`; seq.current = 0; cur.current = null; cause.current = null;
+    runId.current = `run${Date.now()}`; seq.current = 0; cur.current = null; cause.current = null; setAsk(null);
     rows.current = []; idx.current = 0; setI(0); tries.current = 0; step.current = 'main'; setLast(null);
     live.current = true; setPhase('run'); setTimeout(listen, 500);
   };
@@ -300,6 +340,14 @@ export default function SpeechCheck({ onClose }) {
         {last && (last.note ? <p className="scheck-last">{last.note}</p> : (
           <p className="scheck-last">{last.engine}: “{last.heard}” → <b>{LABEL[last.verdict]}</b>{last.before ? <span> (before: {LABEL[last.before]})</span> : null}</p>
         ))}
+        {ask && <TruthPicker key={ask.attemptId} attempt={ask} onAnswer={(st, text) => {
+          const rec = storeTruth(ask, st, text);
+          if (!rec) return false;
+          // the attempt object in this run's rows gets the answer (saved with the run when it ends)
+          for (const r of rows.current) for (const x of r.attempts || []) if (x.attemptId === ask.attemptId) x.truth = rec;
+          setAsk({ ...ask, truth: rec });
+          return true;
+        }} />}
         <div className="scheck-btns">
           <button className="btn ghost" onClick={redo}>Again</button>
           <button className="btn ghost" onClick={skip}>Skip</button>
@@ -309,6 +357,15 @@ export default function SpeechCheck({ onClose }) {
   }
 
   const latest = runs[runs.length - 1];
+  const toLabel = (latest?.rows || []).flatMap((r) => (r.attempts || []).filter(truthLabelable).map((a) => ({ a, r })));
+  const answer = (a, st, text) => {
+    const rec = storeTruth(a, st, text);
+    if (!rec) return false;
+    // the same attempt can appear in a later "judged again" run: every copy gets the answer
+    const all = runs.map((run) => ({ ...run, rows: (run.rows || []).map((r) => ({ ...r, attempts: (r.attempts || []).map((x) => (x.attemptId === a.attemptId && x.recId === a.recId ? { ...x, truth: rec } : x)) })) }));
+    save(all); setRuns(all);
+    return true;
+  };
   return (
     <div className="rush rush-intro scheck" role="dialog" aria-label="Speech check results">
       <button className="rush-x" onClick={onClose} aria-label="Close"><Icon name="close" /></button>
@@ -324,6 +381,18 @@ export default function SpeechCheck({ onClose }) {
       </div>
       {saved && <p className="fine">{saved.startsWith('error') ? `Could not save: ${saved.slice(7)}` : `Saved: ${saved}. Upload this zip to the chat with Claude for a real-speech benchmark.`}</p>}
       <p className="fine">Paste the copied results into the chat with Claude so the engine can be tuned with your real speech.</p>
+      {toLabel.length > 0 && (
+        <details className="scheck-truth-list">
+          <summary>What did you actually say? ({toLabel.filter(({ a }) => a.truth).length} of {toLabel.length} answered)</summary>
+          <p className="fine">Optional. Only for the benchmark: it never changes a result or a score. “Not sure” is kept as unknown.</p>
+          {toLabel.map(({ a, r }) => (
+            <div key={a.attemptId} className="scheck-truth-row">
+              <p className="scheck-last">#{r.n} {a.say}{a.take === 'retry' ? ' (again)' : ''} · heard “{a.transcript}” → {LABEL[a.verdict] || 'no result'}</p>
+              <TruthPicker attempt={a} onAnswer={(st, text) => answer(a, st, text)} />
+            </div>
+          ))}
+        </details>
+      )}
     </div>
   );
 }

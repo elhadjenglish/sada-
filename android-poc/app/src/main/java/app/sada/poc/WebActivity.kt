@@ -441,6 +441,7 @@ class WebActivity : Activity() {
         @JavascriptInterface fun rushReplay(sid: Int, recId: String, engine: String, opts: String?) { runOnUiThread { hub.replay(sid, recId, engine, opts) } }
         @JavascriptInterface fun rushDeleteRecordings() { hub.deleteRecordings() }
         @JavascriptInterface fun rushLabelRecording(recId: String, json: String): Boolean = hub.labelRecording(recId, json)
+        @JavascriptInterface fun rushTruthRecording(recId: String, json: String): Boolean = hub.truthRecording(recId, json)
         /** Speech check: recordings (WAV) + results in a zip in Downloads/Sada. Returns where it went, or "error: ...". */
         @JavascriptInterface fun rushExportRecordings(results: String): String = hub.exportRecordings(results)
         @JavascriptInterface fun rushStop() { runOnUiThread { hub.stop() } }

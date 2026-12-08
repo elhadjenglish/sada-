@@ -175,3 +175,29 @@ export function judgementRecord(item, label, a, { engine, kind = 'live', session
     asrMs: a.asrMs ?? null, scoreMs: a.refereeMs ?? null, latencyMs: a.latencyMs ?? null, recId: a.recId ?? null,
   };
 }
+
+/* ------------------------------------------------- what the learner actually said (user-confirmed ground truth) */
+// For Speech check diagnostics and the benchmark ONLY: never read by the judge, the scores or any game.
+//   as-asked  "I said the requested word"  -> said = the requested word (confirmed by the user)
+//   other     "I said something else"      -> said = what the user typed
+//   unknown   "Not sure"                   -> said = null (unknown, never the requested word)
+// Stored as a "truth" line in that recording's own metadata; a correction is a newer line (the latest one counts).
+
+export const TRUTH_STATUS = ['as-asked', 'other', 'unknown'];
+
+/** Can this attempt be labelled? Only a live offline-engine attempt with a recording that produced a transcript. */
+export const truthLabelable = (a) => !!(a && a.engine === 'sada' && (a.kind || 'live') === 'live' && a.recId && a.attemptId
+  && typeof a.transcript === 'string' && a.transcript.trim() && !String(a.reason || '').startsWith('cancelled'));
+
+/** The ground-truth record for an attempt, or null if the answer isn't usable (e.g. "something else" left empty). */
+export function truthRecord(attempt, status, text = '') {
+  if (!truthLabelable(attempt) || !TRUTH_STATUS.includes(status)) return null;
+  let said = null;
+  if (status === 'as-asked') said = attempt.say;
+  if (status === 'other') {
+    said = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!said) return null;
+  }
+  return { kind: 'ground-truth', source: 'user', status, said, asked: attempt.say, target: attempt.target,
+    attemptId: attempt.attemptId, runId: attempt.runId ?? null, recId: attempt.recId, at: Date.now() };
+}

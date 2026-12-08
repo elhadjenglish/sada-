@@ -80,6 +80,18 @@ def run():
         if s['id'] == 'r9':
             lines[2] = dict(lines[2], attemptId='runB-a4')       # a judgement of another attempt
         recs.append((s['id'], lines))
+    att = {s['id']: s['att'] for s in specs}
+    truth = lambda rid, status, said=None, **k: dict(dict(type='truth', kind='ground-truth', source='user', status=status, said=said,
+                                                         attemptId=att[rid], recId=rid), **k)
+    answers = {
+        'r1': [truth('r1', 'as-asked', 'three')],
+        'r2': [truth('r2', 'other', 'tree')],
+        'r5': [truth('r5', 'other', 'tree')],                              # the false Perfect
+        'r7': [truth('r7', 'as-asked', 'van'), truth('r7', 'other', 'vain')],  # corrected later: the latest counts
+        'r3': [truth('r3', 'unknown')],
+        'r4': [truth('r4', 'other', 'back', attemptId='runX-a9')],         # names another attempt: ignored
+    }
+    recs = [(rid, lines + answers.get(rid, [])) for rid, lines in recs]
     recs.append(('r10', [capture('r10', None), analysis('go')]))  # not labelled
     d = tempfile.mkdtemp()
     path = os.path.join(d, 'export.zip')
@@ -88,7 +100,10 @@ def run():
     with zipfile.ZipFile(old, 'w') as z:
         z.writestr('results.json', '{}'); z.writestr('recordings/r99.wav', wav_bytes())
 
-    res = B.main([path, old, '--json', os.path.join(d, 'out.json'), '--min-eval', '2'])
+    tf = os.path.join(d, 'truth.json')
+    with open(tf, 'w') as f:
+        json.dump({'r1': {'status': 'other', 'said': 'free'}, 'r6': {'status': 'other', 'said': 'egg'}, 'r9': {'status': 'as-asked', 'said': 'pin'}}, f)
+    res = B.main([path, old, '--json', os.path.join(d, 'out.json'), '--min-eval', '2', '--truth', tf])
     st = {rid: r['status'] for rid, r in res['recs'].items()}
     assert st == {'r1': 'complete', 'r2': 'complete', 'r3': 'complete', 'r4': 'complete', 'r5': 'complete', 'r6': 'complete', 'r7': 'complete',
                   'r8': 'incomplete', 'r9': 'ambiguous', 'r10': 'incomplete', 'r0': 'missing', 'r99': 'missing'}, st
@@ -105,6 +120,17 @@ def run():
     for run in ('runA', 'runB'):
         assert len({c['split'] for c in res['device'] if c['recId'] in [s['id'] for s in specs if s['run'] == run]}) == 1
     assert B.split_of({'facts': {'label': {'runId': 'runA'}}}, 'run') == B.split_of({'facts': {'label': {'runId': 'runA'}}}, 'run')
+    # ground truth: two stages, latest answer wins, "not sure" and unanswered are never scored
+    gt = {x['recId']: x for x in res['truth']}
+    assert set(gt) == {'r1', 'r2', 'r5', 'r7', 'r6'}, sorted(gt)
+    assert gt['r1']['recognition'] == 'exact' and gt['r1']['judgement'] == 'appropriate' and gt['r1']['origin'] == 'app'  # app answer beats the file
+    assert gt['r2']['recognition'] == 'different' and gt['r2']['judgement'] == 'not-judged'
+    assert gt['r5']['said'] == 'tree' and gt['r5']['verdict'] == 'perfect' and gt['r5']['judgement'] == 'inappropriate'
+    assert gt['r7']['said'] == 'vain' and gt['r7']['recognition'] == 'different' and gt['r7']['judgement'] == 'inappropriate'
+    assert gt['r6']['origin'] == 'truth-file' and gt['r6']['recognition'] == 'no-transcript' and gt['r6']['judgement'] == 'no-decision'
+    assert 'r3' not in gt and 'r4' not in gt
+    # the requested word is never used as ground truth: without answers there is nothing to score
+    assert B.main([path, '--min-eval', '2'])['truth'] != [] and all(x['origin'] == 'app' for x in B.main([path, '--min-eval', '2'])['truth'])
     # the same recording in two exports with the same metadata is counted once
     res2 = B.main([path, path, '--min-eval', '2'])
     assert len(res2['device']) == 7

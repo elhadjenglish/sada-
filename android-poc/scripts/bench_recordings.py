@@ -1,7 +1,7 @@
 """Real-speech benchmark for Speech check exports (Downloads/Sada/Sada-speech-check-*.zip from the phone).
 
   python3 bench_recordings.py EXPORT.zip [MORE.zip ...] [--split-by run|attempt] [--min-eval 20]
-                              [--json OUT.json] [--model MODEL_DIR] [--node node]
+                              [--truth TRUTH.json] [--json OUT.json] [--model MODEL_DIR] [--node node]
 
 1. Checks every WAV against its own metadata (recordings/<recId>.jsonl, written on the phone WITH the audio):
      complete    label (what the learner was asked to say), engine analysis and the page's live judgement, all agreeing
@@ -18,6 +18,17 @@
    same recording always lands in the same set as more data arrives. Any future tuning of the judge's cut-offs must use
    the development set only; the evaluation set is for measuring. The production cut-offs in pronounce.js were chosen on
    synthetic speech only, so no recording in these exports has been used for tuning so far.
+3b. GROUND TRUTH (what the learner says they actually said, the "truth" lines written from Speech check; the latest one
+   counts): reported in two separate stages, only for recordings whose spoken word is user-confirmed:
+     recognition  did Parakeet write what was actually said? exact / same sound / different / no transcript
+     judgement    was the verdict appropriate for what was actually said?
+                  said the target (same sound) -> Perfect or Close appropriate, Wrong inappropriate
+                  said anything else           -> Wrong appropriate, Perfect or Close inappropriate
+                  Not sure is reported as "not judged", neither appropriate nor inappropriate
+   "Not sure" answers are unknown and recordings without an answer have no ground truth: both are counted, never scored.
+   --truth TRUTH.json adds answers given outside the app for recordings that have none in the export:
+     {"<recId>": {"status": "as-asked" | "other" | "unknown", "said": "word or null"}, ...}
+   The requested word is NEVER used as ground truth.
 4. --model MODEL_DIR (optional; needs numpy + onnxruntime and Node.js): re-runs this checkout's engine and judge on the
    complete recordings, reported in the same tables next to the device verdicts.
 
@@ -54,6 +65,27 @@ def role_of(label):
     if s is None or t is None:
         return None
     return 'target' if s == t else 'rival' if r and s == r else 'other'
+
+
+TRUTH_STATUS = ('as-asked', 'other', 'unknown')
+
+
+def truth_problem(t, rec_id, label):
+    """Why a ground-truth answer can't be used (None if it can)."""
+    if t.get('status') not in TRUTH_STATUS:
+        return f"truth answer with unknown status {t.get('status')!r}"
+    if t.get('recId') not in (None, rec_id):
+        return f"truth answer names recording {t.get('recId')}"
+    if label is None or t.get('attemptId') != label.get('attemptId'):
+        return f"truth answer for attempt {t.get('attemptId')} on recording labelled {(label or {}).get('attemptId')}"
+    said = t.get('said')
+    if t['status'] == 'unknown' and said is not None:
+        return 'a "not sure" answer that names a word'
+    if t['status'] != 'unknown' and not (isinstance(said, str) and said.strip()):
+        return 'a truth answer without the word said'
+    if t['status'] == 'as-asked' and said != label.get('say'):
+        return 'an "as asked" answer that names another word'
+    return None
 
 
 def check_record(rec_id, lines, bad_lines):
@@ -102,7 +134,16 @@ def check_record(rec_id, lines, bad_lines):
         status = 'incomplete'
     if any(p[0] == 'ambiguous' for p in problems):
         status = 'ambiguous'
+    truth, truth_problems = None, []
+    for t in [o for o in lines if o.get('type') == 'truth']:
+        bad = truth_problem(t, rec_id, label)
+        if bad:
+            truth_problems.append(bad)
+        else:
+            truth = t   # the latest valid answer counts (a correction is a newer line)
     facts = dict(label=label, capture=cap, analyses=analyses, live=live[0] if len(live) == 1 else None,
+                 truth=dict(truth, origin='app') if truth else None, truthProblems=truth_problems,
+                 truthAnswers=sum(1 for o in lines if o.get('type') == 'truth'),
                  rechecks=[j for j in judg if j.get('engine') == 'sada' and j.get('kind') == 'recheck'],
                  replays=[j for j in judg if j.get('engine') == 'phone-replay'])
     return status, [p[1] for p in problems], facts
@@ -288,6 +329,120 @@ console.log(JSON.stringify(Object.fromEntries(items.map((c) => [c.recId, c.alts.
     return json.loads(p.stdout)
 
 
+def text_words(t):
+    return ''.join(c if c.isalnum() or c in " '" else ' ' for c in str(t or '').lower()).split()
+
+
+def js_same_sound(pairs, node):
+    """[(a, b)] -> [bool]: the app's own matchGuess says b sounds the same as a. None if Node can't run."""
+    if not pairs:
+        return []
+    js = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'lib', 'pronounce.js')
+    code = """
+const fs = await import('node:fs');
+const { matchGuess } = await import(%s);
+const pairs = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify(pairs.map(([a, b]) => matchGuess(a, b).kind === 'same')));
+""" % json.dumps('file://' + os.path.abspath(js))
+    try:
+        p = subprocess.run([node, '--input-type=module', '-e', code], input=json.dumps(pairs), capture_output=True, text=True)
+        return json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def ground_truth(recs, extra, node, out):
+    """The two-stage report on user-confirmed ground truth. -> list of per-recording results."""
+    rows, unknown, missing, conflicts = [], [], [], []
+    for r in recs:
+        t = r['facts'].get('truth')
+        if r['recId'] in extra:
+            e = extra[r['recId']]
+            if t is None:
+                lab = r['facts']['label']
+                e = dict(e, attemptId=lab.get('attemptId'), recId=r['recId'])
+                bad = truth_problem(e, r['recId'], lab)
+                if bad:
+                    conflicts.append(f"{r['recId']}: --truth entry not used ({bad})")
+                else:
+                    t = dict(e, origin='truth-file')
+            elif (t.get('status'), t.get('said')) != (e.get('status'), e.get('said')):
+                conflicts.append(f"{r['recId']}: --truth entry differs from the answer in the export; the export's answer is used")
+        for bad in r['facts'].get('truthProblems') or []:
+            conflicts.append(f"{r['recId']}: {bad} (ignored)")
+        if t is None:
+            missing.append(r); continue
+        if t['status'] == 'unknown':
+            unknown.append(r); continue
+        rows.append((r, t))
+    live = lambda r: r['facts']['live']
+    pairs = []
+    for r, t in rows:
+        pairs.append([t['said'], live(r).get('transcript') or ''])
+        pairs.append([r['facts']['label']['target'], t['said']])
+    same = js_same_sound(pairs, node)
+    res = []
+    for k, (r, t) in enumerate(rows):
+        lab, j = r['facts']['label'], live(r)
+        tr = j.get('transcript')
+        if not (tr and str(tr).strip()):
+            rec = 'no-transcript'
+        elif text_words(tr) == text_words(t['said']):
+            rec = 'exact'
+        elif same is not None and same[2 * k]:
+            rec = 'same-sound'
+        else:
+            rec = 'different'
+        said_target = (same[2 * k + 1] if same is not None else text_words(t['said']) == text_words(lab['target']))
+        v = j.get('verdict')
+        if v is None:
+            judged = 'no-decision'
+        elif v == 'unclear':
+            judged = 'not-judged'
+        elif said_target:
+            judged = 'appropriate' if v in ('perfect', 'close') else 'inappropriate'
+        else:
+            judged = 'appropriate' if v == 'wrong' else 'inappropriate'
+        res.append(dict(recId=r['recId'], split=r.get('split'), target=lab['target'], asked=lab['say'], said=t['said'], status=t['status'], origin=t['origin'],
+                        cat=lab.get('cat') or 'unknown', transcript=tr, recognition=rec, saidTarget=said_target, verdict=v,
+                        reason=j.get('reason'), judgement=judged))
+    out.append('')
+    out.append(f"== GROUND TRUTH (what you said you actually said): confirmed {len(res)}, \"not sure\" {len(unknown)}, no answer {len(missing)}"
+               " (only confirmed answers are scored)")
+    if same is None:
+        out.append('   (Node.js not available: "same sound" not checked, only exact text)')
+    for c in conflicts:
+        out.append(f'   note: {c}')
+    for r in unknown:
+        out.append(f"   not sure   {r['recId']}  asked {r['facts']['label']['say']}, heard {live(r).get('transcript')!r}: unknown, not scored")
+    if not res:
+        return res
+    def tab(title, keyf):
+        out.append(f'  -- {title}')
+        groups = OrderedDict()
+        for x in sorted(res, key=lambda x: str(keyf(x))):
+            groups.setdefault(keyf(x), []).append(x)
+        for g, xs in groups.items():
+            n = len(xs)
+            rc = sum(x['recognition'] in ('exact', 'same-sound') for x in xs)
+            ap = sum(x['judgement'] == 'appropriate' for x in xs); ia = sum(x['judgement'] == 'inappropriate' for x in xs)
+            nj = sum(x['judgement'] in ('not-judged', 'no-decision') for x in xs)
+            out.append(f'    {str(g):<24} n={n:<3} recognition right {rc}/{n}   judgement appropriate {ap}, inappropriate {ia}, not judged {nj}')
+    tab('overall', lambda x: 'all')
+    tab('by set (tune only on dev)', lambda x: x['split'])
+    tab('by contrast', lambda x: x['cat'])
+    tab('by word (target)', lambda x: x['target'])
+    out.append('  -- every confirmed recording')
+    for x in res:
+        out.append(f"    {x['recId']:16} target {x['target']:<8} said {x['said']!r:<10} ({x['origin']}) heard {str(x['transcript'])!r:<14} "
+                   f"recognition {x['recognition']:<13} verdict {str(x['verdict']):<8} -> {x['judgement']}")
+    bad = [x for x in res if x['recognition'] in ('exact', 'same-sound') and x['judgement'] != 'appropriate']
+    out.append(f'  -- recognised correctly but not judged appropriately: {len(bad)}')
+    for x in bad:
+        out.append(f"    {x['recId']:16} said {x['said']!r}, heard {x['transcript']!r}, target {x['target']!r}: {x['verdict']} ({x['reason']})")
+    return res
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('exports', nargs='+')
@@ -296,7 +451,12 @@ def main(argv=None):
     ap.add_argument('--json')
     ap.add_argument('--model')
     ap.add_argument('--node', default='node')
+    ap.add_argument('--truth', help='answers given outside the app: {recId: {status, said}}')
     a = ap.parse_args(argv)
+    extra = {}
+    if a.truth:
+        with open(a.truth) as f:
+            extra = {str(k): dict(status=v.get('status'), said=v.get('said')) for k, v in json.load(f).items()}
 
     recs, notes, no_audio = load_exports(a.exports)
     out = ['Sada speech check benchmark (device verdicts; raw audio scores are not calibrated probabilities)']
@@ -325,9 +485,12 @@ def main(argv=None):
         out.append(f"  one set is empty: with few {a.split_by}s the hash can put them all on one side; "
                    + ("record more runs, or use --split-by attempt" if a.split_by == 'run' else "record more attempts"))
 
+    truth = ground_truth(complete, extra, a.node, out)
     device = cases_from(complete, lambda r: r['facts']['live'].get('verdict'))
-    section('EVALUATION set, device verdicts', [c for c in device if c['split'] == 'eval'], out, a.min_eval)
-    section('DEVELOPMENT set, device verdicts', [c for c in device if c['split'] == 'dev'], out)
+    out.append('')
+    out.append('The sections below use the REQUESTED word as the label (not ground truth): read them as "what was asked", not "what was said".')
+    section('EVALUATION set, device verdicts by requested word', [c for c in device if c['split'] == 'eval'], out, a.min_eval)
+    section('DEVELOPMENT set, device verdicts by requested word', [c for c in device if c['split'] == 'dev'], out)
     rej = None
     if a.model:
         rej = rejudge(complete, a.model, a.node)
@@ -339,8 +502,8 @@ def main(argv=None):
         with open(a.json, 'w') as f:
             json.dump(dict(recordings=[dict(recId=r['recId'], export=os.path.basename(r['export']), wav=r['wav'], status=r['status'],
                                             problems=r['problems'], split=r.get('split')) for r in recs.values()],
-                           device=device, rejudged=rej, splitBy=a.split_by), f, indent=1)
-    return dict(recs=recs, device=device)
+                           groundTruth=truth, device=device, rejudged=rej, splitBy=a.split_by), f, indent=1)
+    return dict(recs=recs, device=device, truth=truth)
 
 
 if __name__ == '__main__':

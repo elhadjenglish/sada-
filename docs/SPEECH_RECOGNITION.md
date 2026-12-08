@@ -50,6 +50,18 @@
 > recorded verdicts (targets right / Wrong / not sure; rivals caught / accepted as Perfect or Close / not sure) overall, by
 > contrast (p/b, v/f, th), by word and by condition, on a development and an evaluation set kept apart by a stable hash
 > (thresholds may only ever be tuned on the development set).
+>
+> **Ground truth (8 Dec 2026).** After each offline-engine attempt that has a recording and a transcript, Speech check
+> offers an optional "What did you actually say?" row: *I said "<word>"* / *Something else* (type it) / *Not sure*. It
+> never pauses the run; every recorded attempt of the latest run can also be answered or corrected later on the results
+> screen. The answer is stored as a `truth` line in that recording's own `.jsonl` (`kind: ground-truth`,
+> `source: user`, `status` as-asked / other / unknown, `said` = the requested word, the typed word, or `null`,
+> `attemptId`, `recId`); a correction is a newer line and the latest valid one counts. It is also kept on the attempt in
+> `results.json`. Skipped, cancelled, unrecorded and no-transcript attempts are never asked. Nothing in the judge, the
+> scores or the games reads it. Recordings without an answer have no ground truth, and the requested word is never used
+> as one. `bench_recordings.py` reports recognition (exact / same sound / different / no transcript) and judgement
+> (appropriate / inappropriate / not judged) on confirmed answers only, counts "not sure" and unanswered separately, and
+> takes `--truth FILE.json` for answers given outside the app (an answer in the export wins over the file).
 
 
 > **December 2026, second update: the Sada speech engine.** On the Android app, Speaking Rush can now listen with an

@@ -80,3 +80,50 @@ test('bridge: errors keep their recording id, and start returns the session id',
   assert.equal(got.at(-1).type, 'error'); assert.equal(got.at(-1).recId, 'r77'); assert.equal(got.at(-1).kind, 'neutral'); assert.equal(got.at(-1).session, 1);
   v.destroy();
 });
+
+/* ---------------------------------------------------------------- user-confirmed ground truth (diagnostics only) */
+import { truthRecord, truthLabelable, TRUTH_STATUS } from '../src/lib/speechCheck.js';
+
+const liveAttempt = (target, say, transcript = 'x', extra = {}) => {
+  const it = item(target, say);
+  const label = attemptLabel(it, { runId: 'run1', attemptId: 'run1-a3', take: 'first' });
+  return { ...judgementRecord(it, label, { alts: transcript ? [transcript] : [], recId: 'r100' }, { engine: 'sada' }), ...extra };
+};
+
+test('ground truth: "I said the requested word" records the requested word, confirmed by the user', () => {
+  const t = truthRecord(liveAttempt('van', 'van', 'Vain.'), 'as-asked');
+  assert.equal(t.status, 'as-asked'); assert.equal(t.said, 'van'); assert.equal(t.source, 'user'); assert.equal(t.kind, 'ground-truth');
+  assert.equal(t.attemptId, 'run1-a3'); assert.equal(t.recId, 'r100'); assert.equal(t.asked, 'van');
+});
+
+test('ground truth: "something else" records the typed word; empty text is refused', () => {
+  const a = liveAttempt('van', 'van', 'Vain.');
+  assert.equal(truthRecord(a, 'other', '  vain  ').said, 'vain');
+  assert.equal(truthRecord(a, 'other', '   '), null);
+  assert.equal(truthRecord(a, 'other', 'x'.repeat(200)).said.length, 80);
+});
+
+test('ground truth: "not sure" is unknown, never the requested word', () => {
+  const t = truthRecord(liveAttempt('three', 'tree', 'Three.'), 'unknown');
+  assert.equal(t.status, 'unknown'); assert.equal(t.said, null);
+  assert.equal(truthRecord(liveAttempt('three', 'tree', 'Three.'), 'maybe'), null);
+  assert.deepEqual(TRUTH_STATUS, ['as-asked', 'other', 'unknown']);
+});
+
+test('ground truth: no answer is asked for skipped, cancelled, unrecorded or empty attempts, or other engines', () => {
+  assert.equal(truthLabelable(liveAttempt('pin', 'pin', 'Then.')), true);
+  assert.equal(truthLabelable(liveAttempt('pin', 'pin', null)), false);                                 // nothing recognised
+  assert.equal(truthLabelable(liveAttempt('pin', 'pin', 'pin', { recId: null })), false);               // no recording
+  assert.equal(truthLabelable(liveAttempt('pin', 'pin', 'pin', { reason: 'cancelled-skipped' })), false);
+  assert.equal(truthLabelable(liveAttempt('pin', 'pin', 'pin', { kind: 'recheck' })), false);
+  assert.equal(truthLabelable(liveAttempt('pin', 'pin', 'pin', { engine: 'android' })), false);
+  assert.equal(truthRecord(liveAttempt('pin', 'pin', null), 'as-asked'), null);
+});
+
+test('ground truth never changes a verdict: the judge gives the same result with or without it', () => {
+  const it = item('van', 'van');
+  const a = { alts: ['Vain.'], ac: [{ w: 'van', p: 0.059 }, { w: 'fan', p: 0 }, { w: 'vain', p: 0.941 }] };
+  const before = judgeAttempt(it, a);
+  const withTruth = judgeAttempt({ ...it, truth: { status: 'other', said: 'vain' } }, { ...a, truth: { status: 'other', said: 'vain' } });
+  assert.deepEqual(withTruth, before);
+});

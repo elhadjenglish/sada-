@@ -137,6 +137,9 @@ recordings/<id>.jsonl  that recording's metadata, one JSON object per line:
   analysis   each time the engine judged the audio: transcript, rawScores, engine mode, timings, outcome
   judgement  from the page: verdict, the rule that gave it, text/audio evidence, engine (sada / phone-replay),
              kind (live / recheck)
+  truth      what you said you actually said (user-confirmed ground truth): status as-asked / other / unknown and
+             said (the requested word, the word you typed, or null for "not sure"); a correction is a newer line,
+             the latest one counts. Used only for diagnostics and the benchmark, never for scoring
 results.json         the Speech check runs as the page keeps them (includes attempts without audio, e.g. the phone
                      recogniser's live second takes)
 
