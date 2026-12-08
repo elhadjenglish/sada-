@@ -761,3 +761,6 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .crash-banner .crashcard { max-width: none; color: var(--ink, #1a1033); background: #FFF1F4; border-color: #FF7F98; }
 .crash-banner .crashcard p { color: inherit; }
 .crash-banner .crashcard .btn.ghost { color: inherit; border-color: currentColor; }
+.scheck-review { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; max-width: 420px; }
+.scheck-opt { display: flex; gap: 8px; align-items: flex-start; max-width: 420px; color: rgba(255,255,255,.85); font-size: 14px; text-align: left; }
+.scheck-opt input { margin-top: 3px; }

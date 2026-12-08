@@ -51,6 +51,27 @@
 > contrast (p/b, v/f, th), by word and by condition, on a development and an evaluation set kept apart by a stable hash
 > (thresholds may only ever be tuned on the development set).
 >
+> **Speech check flow (8 Dec 2026, after the 13:52 export).** That export showed (1) the phone's recogniser failed
+> 108/108 live takes (error 7) because Sada's microphone stays open 8 s after a take (RushMic IDLE_MS) and Android gives
+> concurrent captures silence; (2) the 400 ms pre-roll put audio from before the take (the recogniser's end beep, taps)
+> into recordings, where it triggered "speech" and false "Nothing heard" retries (4 of 5 junk takes); (3) rival cards
+> said "The word on screen is <target>" while the big word was the word to say. Now:
+> - The run is `src/lib/speechCheckFlow.js`, a state machine tested end to end with a fake phone
+>   (`tests/speechCheckFlow.test.mjs`); SpeechCheck.jsx only draws it.
+> - Parakeet takes: `preRoll: false` (only audio from after the take started) and `speechGate: true`: when a sound
+>   ends, `SpeechGate.kt` decides speech vs non-speech (YIN voicing at a voice pitch on the signal low-passed at 900 Hz,
+>   not tonal, at speaking loudness); a non-speech sound is dropped and the take keeps listening (up to 3, then "no
+>   speech"), reported as an `ignored` event and as `ignoredSounds` on the recording. On the 79 real recordings of the two
+>   8 Dec exports: 74/74 words accepted, 5/5 non-speech takes refused. "Say it now" appears on the engine's `ready`.
+> - After each Parakeet result a review names that recording ("Card 3 · this recording: Parakeet heard ...") with the
+>   ground-truth question; an answer or 5 s moves on; the question is never on screen while another take records.
+> - The phone's recogniser is optional ("Also test the phone's recogniser", off by default): ONE live take per card
+>   after the review, never repeated, not recorded. RushHub closes Sada's microphone before it starts and reports
+>   `sadaMic: closed|open` on that attempt. The same-recording replay is no longer part of the run (it never returned
+>   text on the test phone); it is still used to judge kept recordings again with the offline engine.
+> - Rival cards: "Say the word on screen. This card checks that Sada notices "bull" when the lesson word is "pull"."
+> Not verified on the phone yet.
+>
 > **Ground truth (8 Dec 2026).** After each offline-engine attempt that has a recording and a transcript, Speech check
 > offers an optional "What did you actually say?" row: *I said "<word>"* / *Something else* (type it) / *Not sure*. It
 > never pauses the run; every recorded attempt of the latest run can also be answered or corrected later on the results

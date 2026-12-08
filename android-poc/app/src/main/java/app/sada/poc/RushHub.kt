@@ -42,15 +42,18 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         stop()
         current = sid
         CrashReport.step(ctx, "session $sid: ${if (useSada) "sada" else "android"} engine (asked: $want, keep=${opts.optBoolean("keep", false)})")
-        if (!useSada) { android.start(sid); return }
+        if (!useSada) { startAndroid(sid); return }
         val groups = parseGroups(opts.optJSONArray("candidates"))
         val keep = opts.optBoolean("keep", false)
         val label = opts.optJSONObject("label") // Speech check: what the learner was asked to say (kept with the audio)
+        // Speech check: no audio from before the take, and non-speech sounds (beeps, taps) don't end it
+        val preRoll = opts.optBoolean("preRoll", true)
+        val speechGate = opts.optBoolean("speechGate", false)
         work.post {
             if (current != sid) return@post
             if (!RushEngine.load(ctx, pack)) { // the model could not be loaded: this session uses the phone's recogniser
                 emit(ev(sid, "engine").put("engine", "android").put("why", RushEngine.lastError ?: "load failed"))
-                android.start(sid); return@post
+                startAndroid(sid); return@post
             }
             mic.begin(object : RushMic.Session {
                 override fun ready(route: String) = emit(ev(sid, "ready").put("engine", "sada").put("mic", route))
@@ -58,18 +61,33 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
                 override fun endSpeech() = emit(ev(sid, "endspeech"))
                 override fun level(v: Double) = emit(ev(sid, "level").put("v", v))
                 override fun error(code: Int, why: String) = emit(ev(sid, "error").put("code", code).put("why", why))
+                override fun ignored(why: SpeechGate.Result) = emit(ev(sid, "ignored").put("voicedMs", why.voicedMs)
+                    .put("tonalMs", why.tonalMs).put("loudestDb", why.loudestDb))
                 override fun done(samples: FloatArray, info: RushMic.Info) {
                     work.post {
                         if (current != sid) return@post
-                        val recId = if (keep) store(sid, samples, info, label) else null
+                        val recId = if (keep) store(sid, samples, info, label, preRoll, speechGate) else null
                         judgeAudio(sid, samples, groups, info, recId)
                     }
                 }
-            })
+            }, preRoll, speechGate)
         }
     }
 
     fun stop() { current = 0; mic.cancel(); android.stop() }
+
+    /**
+     * The phone's recogniser records through its own service. Sada's microphone stays open for a few seconds after a
+     * take (so a game's next word is not cut); if it were still open, Android could give the recogniser silence. So it
+     * is closed first, and the session reports whether it really is closed.
+     */
+    private fun startAndroid(sid: Int) {
+        mic.release()
+        val open = mic.isOpen()
+        CrashReport.step(ctx, "session $sid: sada mic ${if (open) "STILL OPEN" else "closed"} before the phone's recogniser")
+        emit(ev(sid, "mic").put("sadaMic", if (open) "open" else "closed"))
+        android.start(sid)
+    }
 
     fun release() { stop(); mic.release(); work.post { RushEngine.release() }; worker.quitSafely() }
 
@@ -79,7 +97,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         val pcm = File(recDir, "${recId.filter { it.isLetterOrDigit() }}.pcm")
         if (!pcm.isFile) { emit(ev(sid, "error").put("code", 5).put("why", "recording not found")); return }
         val samples = readPcm(pcm.readBytes())
-        if (engine == "android") { android.startFromPcm(sid, pcm.readBytes()); return }
+        if (engine == "android") { mic.release(); android.startFromPcm(sid, pcm.readBytes()); return }
         val opts = try { JSONObject(optsJson ?: "{}") } catch (_: Throwable) { JSONObject() }
         val groups = parseGroups(opts.optJSONArray("candidates"))
         work.post {
@@ -181,7 +199,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
     }
 
     /** Speech check: keeps the recording with its capture metadata (what was asked, take, mic, levels). */
-    private fun store(sid: Int, samples: FloatArray, info: RushMic.Info, label: JSONObject?): String {
+    private fun store(sid: Int, samples: FloatArray, info: RushMic.Info, label: JSONObject?, preRoll: Boolean, speechGate: Boolean): String {
         val id = recs.newId()
         val bb = ByteBuffer.allocate(samples.size * 2).order(ByteOrder.LITTLE_ENDIAN)
         for (v in samples) bb.putShort((v.coerceIn(-1f, 1f) * 32767).toInt().toShort())
@@ -190,6 +208,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
             .put("durationMs", samples.size * 1000L / SAMPLE_RATE).put("mic", info.route).put("speechMs", info.speechMs)
             .put("peak", Math.round(info.peak * 1000) / 1000.0).put("speechDb", Math.round(info.speechDb * 10) / 10.0)
             .put("noiseDb", Math.round(info.noiseDb * 10) / 10.0).put("snrDb", Math.round((info.speechDb - info.noiseDb) * 10) / 10.0)
+            .put("preRoll", preRoll).put("speechGate", speechGate).put("ignoredSounds", info.ignored)
             .put("label", label ?: JSONObject.NULL)
         recs.save(id, bb.array(), line.toString())
         return id

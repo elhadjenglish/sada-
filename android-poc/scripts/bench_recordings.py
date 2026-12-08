@@ -476,6 +476,12 @@ def main(argv=None):
             kinds[f"{x.get('engine')}/{x.get('take')}"] += 1
         out.append('attempts without audio (not benchmarked here): ' + ', '.join(f'{k} {v}' for k, v in sorted(kinds.items())))
 
+    caps = [r['facts'].get('capture') or {} for r in recs.values() if r['facts']]
+    if caps:
+        old = sum(1 for c in caps if c.get('preRoll', True))
+        dropped = [c.get('ignoredSounds', 0) for c in caps if c.get('speechGate')]
+        out.append(f"capture: {len(caps) - old} recording(s) without pre-roll audio, {old} with (older flow)"
+                   + (f"; {sum(1 for d in dropped if d)} take(s) dropped non-speech sounds before the word ({sum(dropped)} sounds)" if dropped else ''))
     complete = by_status['complete']
     for r in complete:
         r['split'] = split_of(r, a.split_by)

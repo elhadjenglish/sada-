@@ -1,22 +1,20 @@
-// Speech check: measures recognition on THIS phone with real speech. You say a fixed list of words (some twins on
-// purpose, to check that mistakes are caught).
+// Speech check: measures recognition on THIS phone with real speech. You say a fixed list of words; some cards show a
+// lesson word's twin or another word on purpose, to check that mistakes are caught. The big word on screen is always
+// the word to say.
 //
-// With the offline speech engine installed, each card is heard ONCE and judged three ways on the same recording:
-//   Before  the phone's recogniser + the judge as it was before the recognition update
-//   Phone   the phone's recogniser + the current judge
-//   Sada    the offline speech engine + acoustic referee + the current judge
-// (the phone's recogniser gets the stored recording through Android 13's audio-source option; if the phone refuses,
-// it gets a second, live take instead and the results say so).
+// The run itself is src/lib/speechCheckFlow.js (a plain state machine, tested with a fake microphone); this screen
+// only draws its state and forwards taps. One card: the offline engine (Parakeet) hears ONE take, kept as one
+// recording (only audio from after the take started; beeps and taps don't end it); then a short review names that
+// recording ("Card 3 · Parakeet heard 'Pack.'") and asks what you actually said (optional, moves on by itself); then,
+// only if chosen, ONE live take for the phone's recogniser (Sada's microphone is closed first; not recorded).
 // Recordings stay in the app's private storage so they can be judged again after an update. Nothing is uploaded.
-// For the real-speech benchmark every attempt is labelled before the microphone opens (run, attempt, what to say, take);
-// the app keeps that label with the recording, and each judgement is added to the same recording (see speechCheck.js).
-// After a card you can say what you actually said (optional, never blocks the run, can be changed on the results
-// screen). That answer is stored with the recording for the benchmark only; no verdict or score ever reads it.
+// Every attempt is labelled before the microphone opens; the app keeps that label with the recording, and each
+// judgement and answer is added to the same recording (see speechCheck.js). Answers never change a verdict or a score.
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui.jsx';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
-import { CHECK_ITEMS, judgeAttempt, metrics, median, attemptLabel, judgementRecord, truthLabelable, truthRecord } from '../lib/speechCheck.js';
-import { listenCandidates } from '../lib/pronounce.js';
+import { CHECK_ITEMS, judgeAttempt, metrics, median, judgementRecord, truthLabelable } from '../lib/speechCheck.js';
+import { createCheckFlow, candidatesOf, cardHint, storeTruth, REVIEW_MS } from '../lib/speechCheckFlow.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
 import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
@@ -25,19 +23,10 @@ const KEY = 'sada-speech-check-v2';
 const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || '[]'); } catch { return []; } };
 const save = (runs) => { try { localStorage.setItem(KEY, JSON.stringify(runs.slice(-8))); } catch {} };
 const LABEL = { perfect: 'Perfect', close: 'Close', wrong: 'Wrong', unclear: 'Not sure' };
-const candidatesOf = (it) => listenCandidates([{ id: 1, word: it.target }], it.rival ? [{ word: it.rival, of: 1 }] : []);
 const N = typeof window !== 'undefined' ? window.SadaNative : null;
+const STATUS = { wait: 'Wait…', listening: 'Say it now', hearing: 'Listening…', thinking: 'Checking…', done: '' };
 
-/** Stores what the learner actually said with that attempt's recording. -> the record, or null if not usable. */
-function storeTruth(attempt, status, text) {
-  const rec = truthRecord(attempt, status, text);
-  if (!rec) return null;
-  let stored = false;
-  try { stored = !!N?.rushTruthRecording?.(String(attempt.recId), JSON.stringify(rec)); } catch {}
-  return { ...rec, stored };
-}
-
-function TruthPicker({ attempt, onAnswer }) {
+function TruthPicker({ attempt, onAnswer, onTyping }) {
   const [typing, setTyping] = useState(false);
   const [text, setText] = useState('');
   const t = attempt.truth;
@@ -47,7 +36,7 @@ function TruthPicker({ attempt, onAnswer }) {
       <p>{now ? <>You said {now}{t.stored === false ? ' (not saved with the recording)' : ''}</> : 'What did you actually say? (optional)'}</p>
       <div className="scheck-truth-btns">
         <button className={`chip${t?.status === 'as-asked' ? ' on' : ''}`} onClick={() => { setTyping(false); onAnswer('as-asked'); }}>I said “{attempt.say}”</button>
-        <button className={`chip${t?.status === 'other' || typing ? ' on' : ''}`} onClick={() => { setText(t?.status === 'other' ? t.said : ''); setTyping(true); }}>Something else</button>
+        <button className={`chip${t?.status === 'other' || typing ? ' on' : ''}`} onClick={() => { setText(t?.status === 'other' ? t.said : ''); setTyping(true); onTyping?.(); }}>Something else</button>
         <button className={`chip${t?.status === 'unknown' ? ' on' : ''}`} onClick={() => { setTyping(false); onAnswer('unknown'); }}>Not sure</button>
       </div>
       {typing && (
@@ -63,189 +52,45 @@ function TruthPicker({ attempt, onAnswer }) {
 export default function SpeechCheck({ onClose }) {
   const support = rushVoiceSupport();
   const [phase, setPhase] = useState('intro'); // intro | run | done
-  const [mic, setMicState] = useState('phone');
-  const micRef = useRef('phone');
-  const setMic = (m) => { micRef.current = m; setMicState(m); };
-  const [i, setI] = useState(0);
-  const [state, setState] = useState('idle'); // idle | listening | hearing | thinking | comparing
-  const [prompt, setPrompt] = useState('');
-  const [last, setLast] = useState(null);
-  const [ask, setAsk] = useState(null); // the last labellable attempt of this run (what did you actually say?)
+  const [mic, setMic] = useState('phone');
+  const [phoneTest, setPhoneTest] = useState(false);
+  const [fs, setFs] = useState(null); // the flow's state while a run is on
   const [runs, setRuns] = useState(load);
   const [copied, setCopied] = useState(false);
   const [pack, setPack] = useState(() => packStatus());
   const voice = useRef(null);
-  const idx = useRef(0);
-  const tries = useRef(0);
-  const live = useRef(false);
-  const rows = useRef([]);
-  const step = useRef('main');       // main (first listen) | compare (phone recogniser on the same audio) | second (live 2nd take)
-  const useSada = useRef(false);
-  const canReplay = useRef(true);
-  const runId = useRef(null);
-  const seq = useRef(0);
-  const cur = useRef(null);   // the attempt being heard: { label, engine, sessionId, recId?, done }
-  const cause = useRef(null); // why the next take of this card is a retry
-
-  const item = CHECK_ITEMS[i];
-
-  const row = () => {
-    const it = CHECK_ITEMS[idx.current];
-    let r = rows.current.find((x) => x.n === it.n);
-    if (!r) { r = { n: it.n, target: it.target, say: it.say, rival: it.rival || null, said: it.said, mode: it.mode, cat: it.cat }; rows.current = [...rows.current, r]; }
-    return r;
-  };
-
-  // a judgement goes into the results and, when there is a recording, into that recording's own metadata
-  const keepAttempt = (r, rec) => {
-    r.attempts = [...(r.attempts || []), rec];
-    if (rec.recId) { try { N?.rushLabelRecording?.(String(rec.recId), JSON.stringify(rec)); } catch {} }
-  };
-  const newLabel = (it, take) => {
-    seq.current += 1;
-    const r = row();
-    const earlier = (r.attempts || []).filter((a) => a.engine !== 'phone-replay' && a.kind !== 'recheck' && a.take !== 'second').length;
-    const t = take || (earlier === 0 ? 'first' : 'retry');
-    return attemptLabel(it, { runId: runId.current, attemptId: `${runId.current}-a${seq.current}`, take: t, tryIndex: t === 'second' ? 0 : earlier,
-      retryCause: t === 'retry' ? (cause.current || 'unknown') : null, condition: micRef.current });
-  };
-  // the attempt being heard ended without an answer (Again, Skip, Stop): it is kept as cancelled, never re-used
-  const cancelPending = (why) => {
-    const c = cur.current;
-    if (!c || c.done) return;
-    c.done = true;
-    const it = CHECK_ITEMS.find((x) => x.n === c.label?.item);
-    const r = it && rows.current.find((x) => x.n === it.n);
-    if (r) { r.attempts = [...(r.attempts || []), { ...judgementRecord(it, c.label, { recId: c.recId }, { engine: c.engine, sessionId: c.sessionId }), reason: `cancelled-${why}` }]; rows.current = [...rows.current]; }
-  };
-
-  const next = () => {
-    tries.current = 0; step.current = 'main';
-    if (idx.current + 1 >= CHECK_ITEMS.length) { finish(); return; }
-    idx.current += 1; setI(idx.current);
-    setTimeout(listen, 700);
-  };
-
-  const listen = () => {
-    if (!live.current) return;
-    const it = CHECK_ITEMS[idx.current];
-    if (step.current === 'second') {
-      setPrompt('Once more, for the phone’s recogniser'); setState('listening');
-      const label = newLabel(it, 'second');
-      cur.current = { label, engine: 'android', sessionId: voice.current?.start({ engine: 'android' }) ?? null };
-      return;
-    }
-    setPrompt(''); setState('listening');
-    const label = newLabel(it);
-    cause.current = null;
-    const sada = useSada.current;
-    cur.current = { label, engine: sada ? 'sada' : 'android', sessionId: null };
-    cur.current.sessionId = voice.current?.start(sada ? { engine: 'sada', keep: true, candidates: candidatesOf(it), label } : { engine: 'android' }) ?? null;
-  };
-
-  const recordAndroid = (r, e, same) => {
-    const a = { alts: e.alts || [], conf: e.conf || [], latencyMs: e.latencyMs ?? null, same };
-    const it = CHECK_ITEMS[idx.current];
-    const j = judgeAttempt(it, a);
-    r.androidRaw = a; r.android = j.now; r.before = j.before;
-    const c = cur.current;
-    if (c && !c.done) { c.done = true; keepAttempt(r, judgementRecord(it, c.label, { ...a, recId: same ? c.recId : null }, { engine: same ? 'phone-replay' : 'android', sessionId: c.sessionId })); }
-  };
-
-  const onVoice = (e) => {
-    if (!live.current) return;
-    const it = CHECK_ITEMS[idx.current];
-    // a result or error from any session but the attempt's own is never attached to it (the gate drops those already)
-    const c = cur.current;
-    const mine = !!c && (c.sessionId == null || e.session == null || e.session === c.sessionId);
-    if (e.type === 'speech') setState('hearing');
-    else if (e.type === 'endspeech') setState('thinking');
-    else if (e.type === 'result') {
-      const r = row();
-      if (e.engine === 'sada') {
-        const a = { alts: e.alts || [], ac: e.ac, snr: e.snr, mic: e.mic, asrMs: e.asrMs, refereeMs: e.refereeMs, latencyMs: e.latencyMs ?? null, recId: e.recId || null, engineMode: e.engineMode ?? null };
-        r.sadaRaw = a; r.sada = judgeAttempt(it, a).now;
-        if (mine && !c.done) {
-          c.done = true;
-          const rec = judgementRecord(it, c.label, a, { engine: 'sada', sessionId: e.session ?? c.sessionId });
-          keepAttempt(r, rec);
-          if (truthLabelable(rec)) setAsk(rec);
-        }
-        rows.current = [...rows.current];
-        setLast({ heard: a.alts[0] || '', verdict: r.sada, engine: 'Sada' });
-        // the phone's recogniser on exactly the same recording
-        if (a.recId && canReplay.current && voice.current?.replay) {
-          step.current = 'compare'; setState('comparing');
-          const rs = voice.current.replay(a.recId, 'android');
-          if (rs) { cur.current = { label: c?.label ?? null, engine: 'phone-replay', sessionId: typeof rs === 'number' ? rs : null, recId: a.recId }; return; }
-        }
-        step.current = 'second'; tries.current = 0; setTimeout(listen, 500); return;
-      }
-      // The phone's recogniser given the stored recording answered with nothing at all (seen on Android 13 with Google's
-      // recogniser): it does not really accept stored audio. Its result would say nothing about the recogniser, so it gets a
-      // live second take instead, from now on.
-      if (step.current === 'compare' && !(e.alts || []).some((x) => String(x).trim())) {
-        if (mine && !c.done) { c.done = true; keepAttempt(row(), judgementRecord(it, c.label, { alts: [], recId: c.recId }, { engine: 'phone-replay', sessionId: c.sessionId })); }
-        canReplay.current = false; step.current = 'second'; tries.current = 0; setTimeout(listen, 400); return;
-      }
-      recordAndroid(r, e, step.current === 'compare');
-      rows.current = [...rows.current];
-      setLast({ heard: e.alts?.[0] || '', verdict: r.android, before: r.before, engine: 'Phone' });
-      setState('idle'); next();
-    } else if (e.type === 'error') {
-      tries.current += 1;
-      const r = row();
-      if (mine && !c.done) {
-        c.done = true;
-        const recId = c.engine === 'phone-replay' ? c.recId : (e.recId || null);
-        keepAttempt(r, { ...judgementRecord(it, c.label, { recId }, { engine: c.engine, sessionId: c.sessionId }), reason: `error-${e.kind}${e.code != null ? `-${e.code}` : ''}` });
-      }
-      cause.current = e.kind === 'neutral' ? 'nothing-heard' : e.kind === 'busy' ? 'busy' : `error-${e.kind}`;
-      if (step.current === 'compare') {
-        // this phone's recogniser does not take stored audio: from now on it gets a second, live take
-        if (String(e.code) === '14' || e.kind === 'technical') canReplay.current = false;
-        if (e.kind === 'neutral' && tries.current < 2) { r.android = 'unclear'; r.before = 'unclear'; r.androidRaw = { alts: [], same: true, nothing: true }; setState('idle'); next(); return; }
-        step.current = 'second'; tries.current = 0; setTimeout(listen, 400); return;
-      }
-      if (e.kind === 'neutral' && tries.current < 3) { setLast({ note: 'Nothing heard. Say it again.' }); setTimeout(listen, 400); return; }
-      if (e.kind === 'busy' && tries.current < 4) { setTimeout(listen, 500); return; }
-      const which = step.current === 'main' && useSada.current ? 'sada' : 'android';
-      r.failures = { ...(r.failures || {}), [which]: `${e.kind}${e.code != null ? ` (${e.code})` : ''}` };
-      rows.current = [...rows.current];
-      setLast({ note: e.kind === 'permission' ? 'Microphone not allowed.' : `No answer from the ${which === 'sada' ? 'offline engine' : 'phone’s recogniser'} (${e.kind}).` });
-      setState('idle');
-      if (e.kind === 'permission' || e.kind === 'unavailable') { finish(); return; }
-      if (which === 'sada') { step.current = 'second'; tries.current = 0; setTimeout(listen, 400); return; }
-      next();
-    } else if (e.type === 'permission' && e.granted) listen();
-  };
+  const flow = useRef(null);
 
   useEffect(() => {
     crashStep('speech check: mounted');
     requestAnimationFrame(() => requestAnimationFrame(() => crashStep('speech check: painted')));
-    voice.current = createRushVoice((e) => onVoice(e));
-    return () => { live.current = false; voice.current?.destroy(); };
+    voice.current = createRushVoice((e) => flow.current?.onVoice(e));
+    return () => { flow.current?.stop(); voice.current?.destroy(); };
   }, []); // eslint-disable-line
 
   const begin = () => {
     const p = packStatus(); setPack(p);
-    useSada.current = p.state === 'ready';
-    canReplay.current = true;
-    runId.current = `run${Date.now()}`; seq.current = 0; cur.current = null; cause.current = null; setAsk(null);
-    rows.current = []; idx.current = 0; setI(0); tries.current = 0; step.current = 'main'; setLast(null);
-    live.current = true; setPhase('run'); setTimeout(listen, 500);
+    const useSada = p.state === 'ready';
+    voice.current = createRushVoice((e) => flow.current?.onVoice(e));
+    flow.current = createCheckFlow({
+      voice: () => voice.current, native: N, useSada, phoneTest: phoneTest && support === 'native', mic,
+      onChange: setFs,
+      onFinish: (run) => {
+        const done = { ...run, kind: support, ua: navigator.userAgent, engine: useSada ? { model: p.model, loadMs: p.loadMs } : null };
+        const all = [...load(), done];
+        save(all); setRuns(all); setPhase('done');
+      },
+    });
+    setPhase('run');
+    flow.current.start();
   };
-  const finish = () => {
-    live.current = false; voice.current?.stop(); setState('idle');
-    const p = packStatus();
-    cancelPending('stopped');
-    const run = { v: 2, runId: runId.current, at: new Date().toISOString(), mic: micRef.current, kind: support, ua: navigator.userAgent,
-      engine: useSada.current ? { model: p.model, loadMs: p.loadMs } : null, rows: rows.current };
-    const all = [...load(), run];
-    save(all); setRuns(all); setPhase('done');
+
+  // a judgement goes into the results and into that recording's own metadata
+  const keepAttempt = (r, rec) => {
+    rec.at = Date.now();
+    r.attempts = [...(r.attempts || []), rec];
+    if (rec.recId) { try { N?.rushLabelRecording?.(String(rec.recId), JSON.stringify(rec)); } catch {} }
   };
-  const skip = () => { voice.current?.stop(); cancelPending('skipped'); row().skipped = true; next(); };
-  const redo = () => { voice.current?.stop(); cancelPending('again'); cause.current = 'user-again'; tries.current = 0; step.current = 'main'; setTimeout(listen, 300); };
 
   // judge the kept recordings of the latest run again with the current engine (after an update)
   const [rechecking, setRechecking] = useState(false);
@@ -265,7 +110,7 @@ export default function SpeechCheck({ onClose }) {
     const go = () => {
       if (k >= todo.length) {
         const all = [...load(), { ...run, at: new Date().toISOString(), recheckOf: run.at, rows: out }];
-        save(all); setRuns(all); setRechecking(false); voice.current = createRushVoice((e) => onVoice(e)); return;
+        save(all); setRuns(all); setRechecking(false); voice.current = createRushVoice((e) => flow.current?.onVoice(e)); return;
       }
       const r = todo[k];
       const it = CHECK_ITEMS.find((x) => x.n === r.n) || r;
@@ -309,7 +154,8 @@ export default function SpeechCheck({ onClose }) {
         <p className="rush-sub">How well does this phone understand you? {CHECK_ITEMS.length} words, about 4 minutes.</p>
         <ul className="rush-how">
           <li>Say each word at your <b>normal volume</b>, once, when the dot turns green.</li>
-          <li>Some cards ask you to say the <b>other</b> word on purpose. That checks that mistakes are caught too.</li>
+          <li>Always say the <b>big word on the screen</b>. Some cards show a lesson word’s twin or another word: that checks that mistakes are caught too.</li>
+          <li>After each word you can say what you actually said. It is optional and the next word comes by itself.</li>
           <li>Do it twice: once with the earbuds <b>disconnected</b>, once with your <b>earbuds connected</b>. Pick which one now.</li>
         </ul>
         <div className="scheck-mic" role="radiogroup" aria-label="Microphone">
@@ -317,6 +163,12 @@ export default function SpeechCheck({ onClose }) {
             <button key={k} role="radio" aria-checked={mic === k} className={`chip${mic === k ? ' on' : ''}`} onClick={() => setMic(k)}>{l}</button>
           ))}
         </div>
+        {support === 'native' && (
+          <label className="scheck-opt">
+            <input type="checkbox" checked={phoneTest} onChange={(e) => setPhoneTest(e.target.checked)} />
+            <span>Also test the phone’s recogniser <span className="fine">(one extra take per word, not recorded)</span></span>
+          </label>
+        )}
         <CrashReportCard />
         <SpeechPackPanel compact />
         {support ? <button className="btn primary big rush-go" onClick={begin}>Start</button>
@@ -327,30 +179,36 @@ export default function SpeechCheck({ onClose }) {
     );
   }
 
-  if (phase === 'run') {
-    const twin = item.say !== item.target;
+  if (phase === 'run' && fs) {
+    const f = flow.current;
+    const it = fs.item;
+    const hint = cardHint(it);
+    const rv = fs.review;
     return (
       <div className="rush rush-intro scheck" role="dialog" aria-label="Speech check">
-        <button className="rush-x" onClick={finish} aria-label="Stop"><Icon name="close" /></button>
-        <p className="scheck-n">{i + 1} / {CHECK_ITEMS.length} · {mic === 'phone' ? 'no earbuds' : 'earbuds connected'}{useSada.current ? ' · offline engine' : ''}</p>
-        {twin && <p className="scheck-hint">The word on screen is <b>{item.target}</b>. Say <b>{item.say}</b> on purpose.</p>}
-        <p className="scheck-word">{item.say}</p>
-        {prompt && <p className="scheck-hint">{prompt}</p>}
-        <p className={`scheck-state ${state}`}><i aria-hidden="true" /> {{ idle: 'Wait…', listening: 'Say it now', hearing: 'Listening…', thinking: 'Checking…', comparing: 'Comparing engines…' }[state]}</p>
-        {last && (last.note ? <p className="scheck-last">{last.note}</p> : (
-          <p className="scheck-last">{last.engine}: “{last.heard}” → <b>{LABEL[last.verdict]}</b>{last.before ? <span> (before: {LABEL[last.before]})</span> : null}</p>
-        ))}
-        {ask && <TruthPicker key={ask.attemptId} attempt={ask} onAnswer={(st, text) => {
-          const rec = storeTruth(ask, st, text);
-          if (!rec) return false;
-          // the attempt object in this run's rows gets the answer (saved with the run when it ends)
-          for (const r of rows.current) for (const x of r.attempts || []) if (x.attemptId === ask.attemptId) x.truth = rec;
-          setAsk({ ...ask, truth: rec });
-          return true;
-        }} />}
+        <button className="rush-x" onClick={() => f.stop()} aria-label="Stop"><Icon name="close" /></button>
+        <p className="scheck-n">{fs.i + 1} / {CHECK_ITEMS.length} · {mic === 'phone' ? 'no earbuds' : 'earbuds connected'}{pack.state === 'ready' ? ' · offline engine' : ''}</p>
+        <p className="scheck-word">{it.say}</p>
+        {hint && <p className="scheck-hint">{hint}</p>}
+        {fs.prompt && <p className="scheck-hint">{fs.prompt}</p>}
+        {rv ? (
+          <div className="scheck-review">
+            <p className="scheck-last">Card {rv.index + 1} · this recording: Parakeet heard “{rv.heard}” → <b>{LABEL[rv.verdict] || 'no result'}</b></p>
+            <TruthPicker key={rv.attempt.attemptId} attempt={rv.attempt} onAnswer={(st, text) => f.answer(st, text)} onTyping={() => f.holdReview()} />
+            <p className="fine">{rv.holding ? 'Waiting for your answer.' : `Next word in ${Math.round(REVIEW_MS / 1000)} s, or answer now.`}</p>
+          </div>
+        ) : (
+          <>
+            <p className={`scheck-state ${fs.status}`}><i aria-hidden="true" /> {STATUS[fs.status] ?? ''}</p>
+            {fs.last && (fs.last.note ? <p className="scheck-last">{fs.last.note}</p> : (
+              <p className="scheck-last">{fs.last.engine}: “{fs.last.heard}” → <b>{LABEL[fs.last.verdict]}</b>{fs.last.before ? <span> (before: {LABEL[fs.last.before]})</span> : null}</p>
+            ))}
+          </>
+        )}
         <div className="scheck-btns">
-          <button className="btn ghost" onClick={redo}>Again</button>
-          <button className="btn ghost" onClick={skip}>Skip</button>
+          {rv && <button className="btn primary" onClick={() => f.nextNow()}>Next</button>}
+          <button className="btn ghost" onClick={() => f.redo()}>Again</button>
+          <button className="btn ghost" onClick={() => f.skip()}>Skip</button>
         </div>
       </div>
     );
@@ -359,7 +217,7 @@ export default function SpeechCheck({ onClose }) {
   const latest = runs[runs.length - 1];
   const toLabel = (latest?.rows || []).flatMap((r) => (r.attempts || []).filter(truthLabelable).map((a) => ({ a, r })));
   const answer = (a, st, text) => {
-    const rec = storeTruth(a, st, text);
+    const rec = storeTruth(N, a, st, text);
     if (!rec) return false;
     // the same attempt can appear in a later "judged again" run: every copy gets the answer
     const all = runs.map((run) => ({ ...run, rows: (run.rows || []).map((r) => ({ ...r, attempts: (r.attempts || []).map((x) => (x.attemptId === a.attemptId && x.recId === a.recId ? { ...x, truth: rec } : x)) })) }));

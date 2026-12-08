@@ -1,6 +1,7 @@
 // Speech input for Speaking Rush. On the Android app: the phone's own recogniser through the native bridge.
 // In a browser: the Web Speech API (Chrome). Both report the same events:
 //   ready | speech | endspeech | level {v} | partial {text} | result {alts, conf, latencyMs} | error {kind} | permission {granted}
+//   (Speech check also: ignored {voicedMs, tonalMs, loudestDb} = a non-speech sound was dropped; mic {sadaMic})
 //
 // Sessions: every start() opens a new numbered session and closes the previous one. Only the open session's events
 // reach the game, and each session ends with exactly ONE final event (result or error). So:
@@ -50,6 +51,8 @@ export function createSessionGate(onEvent, { now = () => Date.now(), setT = setT
       if (e.type === 'permission') { onEvent(e); return true; } // not tied to a session
       if (!open || (from != null && from !== open)) return false; // stale or already finished
       if (e.type === 'endspeech') { tEnd = now(); arm(AFTER_SPEECH_MS); }
+      // Speech check: a beep or tap was dropped and the take goes on listening, so it gets its full time again
+      if (e.type === 'ignored') { tEnd = 0; arm(WATCHDOG_MS); }
       if (e.type === 'result' || e.type === 'error') {
         const s = open;
         open = 0; clearT(timer);

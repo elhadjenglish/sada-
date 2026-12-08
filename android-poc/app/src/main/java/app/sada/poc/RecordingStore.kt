@@ -133,7 +133,9 @@ manifest.json        one entry per WAV: its metadata file, or null with status "
 recordings/<id>.wav  the audio the offline engine judged (16 kHz mono 16-bit)
 recordings/<id>.jsonl  that recording's metadata, one JSON object per line:
   capture    written with the audio: attempt id, run id, session id, target, rival, the word the learner was asked to
-             say, role (target / rival / other), take (first / retry), mic, sample rate, duration, peak, signal-to-noise
+             say, role (target / rival / other), take (first / retry), mic, sample rate, duration, peak, signal-to-noise,
+             preRoll (false = only audio from after the take started), speechGate and ignoredSounds (non-speech
+             sounds such as beeps and taps dropped before the word)
   analysis   each time the engine judged the audio: transcript, rawScores, engine mode, timings, outcome
   judgement  from the page: verdict, the rule that gave it, text/audio evidence, engine (sada / phone-replay),
              kind (live / recheck)

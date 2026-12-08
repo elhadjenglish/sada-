@@ -26,13 +26,17 @@ class RushMic(private val ctx: Context) {
         fun level(v: Double)
         fun done(samples: FloatArray, info: Info)
         fun error(code: Int, why: String)
+        /** A sound ended but was not speech (beep, click, tap): it was dropped and the take goes on listening. */
+        fun ignored(why: SpeechGate.Result) {}
     }
-    data class Info(val route: String, val noiseDb: Double, val speechDb: Double, val peak: Double, val speechMs: Int)
+    /** [ignored]: non-speech sounds dropped before this word (only when the session asked for the speech gate). */
+    data class Info(val route: String, val noiseDb: Double, val speechDb: Double, val peak: Double, val speechMs: Int, val ignored: Int = 0)
 
     companion object {
         const val PRE_ROLL = WordEndpointer.RATE * 4 / 10   // 400 ms kept from before the session
         const val NO_SPEECH_MS = 8000L
         const val IDLE_MS = 8000L
+        const val MAX_IGNORED = 3                            // more non-speech sounds than this in one take = "no speech"
     }
 
     private val lock = Object()
@@ -43,18 +47,26 @@ class RushMic(private val ctx: Context) {
     private var ep: WordEndpointer? = null
     private var buf = FloatArray(0); private var bufLen = 0
     private var sessionStart = 0L
+    private var gate = false
+    private var ignored = 0
     private var lastSessionEnd = 0L
     private var noiseDb = Double.NaN
     @Volatile var route = "unknown"; private set
     private val ring = FloatArray(PRE_ROLL); private var ringPos = 0; private var ringFull = false
 
-    /** Opens a session: the callbacks run on the microphone thread. Returns false if the microphone can't be opened. */
-    fun begin(s: Session): Boolean {
+    /**
+     * Opens a session: the callbacks run on the microphone thread. Returns false if the microphone can't be opened.
+     * [preRoll]: start the session's audio with the last 400 ms heard before it (games: a word said right away is not
+     * cut). Speech check passes false: its takes hold only audio from after the take started.
+     * [speechGate]: a sound that ends without being speech ([SpeechGate]) is dropped and the take keeps listening.
+     */
+    fun begin(s: Session, preRoll: Boolean = true, speechGate: Boolean = false): Boolean {
         synchronized(lock) {
             session = s; sessionId++
+            gate = speechGate; ignored = 0
             ep = WordEndpointer().also { if (!noiseDb.isNaN()) it.seedNoise(noiseDb) }
-            // the session's audio starts with the pre-roll ring (oldest first)
-            val pre = if (ringFull) ring.copyOfRange(ringPos, PRE_ROLL) + ring.copyOfRange(0, ringPos) else ring.copyOfRange(0, ringPos)
+            // the session's audio starts with the pre-roll ring (oldest first), or with nothing
+            val pre = if (!preRoll) FloatArray(0) else if (ringFull) ring.copyOfRange(ringPos, PRE_ROLL) + ring.copyOfRange(0, ringPos) else ring.copyOfRange(0, ringPos)
             buf = FloatArray(WordEndpointer.RATE * 6); pre.copyInto(buf); bufLen = pre.size
             sessionStart = SystemClock.elapsedRealtime()
         }
@@ -66,7 +78,11 @@ class RushMic(private val ctx: Context) {
     /** Ends the current session without an answer (game paused, word restarted). The microphone stays open a while. */
     fun cancel() = synchronized(lock) { session = null; lastSessionEnd = SystemClock.elapsedRealtime() }
 
+    /** Closes the microphone now (the recording is released, so another app can use the microphone). */
     fun release() { cancel(); running = false; thread?.join(500); thread = null }
+
+    /** True while this app holds the microphone open. */
+    fun isOpen(): Boolean = running && thread?.isAlive == true
 
     private fun open(): Boolean {
         CrashReport.step(ctx, "mic: opening")
@@ -116,7 +132,7 @@ class RushMic(private val ctx: Context) {
                 for (i in 0 until n) { ring[ringPos] = block[i]; ringPos = (ringPos + 1) % PRE_ROLL; if (ringPos == 0) ringFull = true }
                 val now = SystemClock.elapsedRealtime()
                 var finished: Pair<Session, Pair<FloatArray, Info>>? = null
-                var cb: Session? = null; var ev = ""; var lvl = 0.0
+                var cb: Session? = null; var ev = ""; var lvl = 0.0; var dropped: SpeechGate.Result? = null
                 synchronized(lock) {
                     val s = session
                     val e = ep
@@ -135,16 +151,29 @@ class RushMic(private val ctx: Context) {
                     if (before == WordEndpointer.State.WAITING && e.state() != WordEndpointer.State.WAITING) ev = "speech"
                     if (e.state() == WordEndpointer.State.DONE) {
                         val r = e.range(bufLen)
-                        val info = Info(route, e.noiseDb(), e.speechDb(), e.peak(), (e.endBlock() - e.startBlock() + 1) * WordEndpointer.BLOCK_MS)
-                        finished = s to (buf.copyOfRange(r[0], r[1]) to info)
-                        session = null; lastSessionEnd = now
+                        val g = if (gate) SpeechGate.check(buf, r[0], r[1] - r[0]) else null
+                        if (g != null && !g.speech) {
+                            if (ignored < MAX_IGNORED) {
+                                // not speech: drop it and listen again from here, with a fresh endpointer
+                                ignored++; dropped = g; ev = "ignored"
+                                ep = WordEndpointer().also { it.seedNoise(e.noiseDb()) }
+                                bufLen = 0; sessionStart = now
+                            } else { ev = "nospeech"; session = null; lastSessionEnd = now }
+                        } else {
+                            val info = Info(route, e.noiseDb(), e.speechDb(), e.peak(), (e.endBlock() - e.startBlock() + 1) * WordEndpointer.BLOCK_MS, ignored)
+                            finished = s to (buf.copyOfRange(r[0], r[1]) to info)
+                            session = null; lastSessionEnd = now
+                        }
                     } else if (e.state() == WordEndpointer.State.WAITING && now - sessionStart > NO_SPEECH_MS) {
                         ev = "nospeech"; session = null; lastSessionEnd = now
                     }
                     if (now - lastLevel > 120) { lastLevel = now; lvl = ((WordEndpointer.levelDb(block, 0, n) + 60) / 45).coerceIn(0.0, 1.0); if (ev.isEmpty()) ev = "level" }
                 }
                 val s = cb ?: continue
-                when (ev) { "speech" -> s.speech(); "nospeech" -> s.error(6, "no speech"); "level" -> s.level(lvl) }
+                when (ev) {
+                    "speech" -> s.speech(); "nospeech" -> s.error(6, if (ignored > 0) "no speech (only non-speech sounds)" else "no speech")
+                    "level" -> s.level(lvl); "ignored" -> dropped?.let { s.ignored(it) }
+                }
                 finished?.let { (who, res) -> who.endSpeech(); who.done(res.first, res.second) }
                 if (silentZeros > WordEndpointer.RATE * 3 / 2) { fail(3, "microphone is silenced (used by another app?)"); silentZeros = 0 }
             }
