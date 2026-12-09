@@ -187,21 +187,41 @@ function distinctGuesses(alts) {
 
 /* ----------------------------------------------------------- audio scores */
 
-// The Sada speech engine (Android, offline) scores the AUDIO itself: ac = [{ w: 'three', p: 0.91 }, { w: 'tree', p: 0.09 }],
-// p = word w's RAW relative score within its candidate group (the target, its twins and contrast words, and the word the
-// engine wrote): the speech model's own likelihood of the word (CTC forced choice: decided by the sounds, no language
-// model, no hint), normalised so the group sums to 1. It is NOT a calibrated probability: 0.8 does not mean "right 80 %
-// of the time". -1 = could not be scored.
-// Entries without p (older apps sent { w, s } from a keyword-model "referee" that gave every candidate the same score)
-// are ignored.
-// Rules (cut-offs on the raw score, chosen by hand on synthetic speech only; not validated on real recordings):
-//   the text is the target         Perfect only if the audio agrees (p >= 0.8); Close if 0.5-0.8; "not sure" below
-//   the text is the twin / contrast Wrong only if the audio strongly favours the twin (p(twin) >= 0.98); else "not sure"
-//   the text is something else      Close if the audio strongly favours the target (p >= 0.9); otherwise the text rules
-export const AUDIO = { PERFECT: 0.8, CLOSE: 0.5, CREDIT: 0.9, WRONG: 0.98 };
-// Contrasts the audio scores may decide. V/F is left to the text rules for now: on synthetic speech the model's
-// v/f choice was near chance (about 60 % right), so it is not evidence (to be re-checked on real recordings).
-export const AUDIO_CONTRASTS = new Set(['p/b', 'th']);
+// The Sada speech engine (Android, offline: Parakeet) scores the AUDIO itself. For the target, its practised pair words
+// (twin on screen, one-sound contrasts) and the word it wrote, it sends ac = [{ w, p, ll }]:
+//   ll = the word's log-likelihood for this recording (CTC forced choice: decided by the sounds, no language model, no
+//        hint). Only DIFFERENCES between two words mean something: ll(a) - ll(b) is the log of how many times better
+//        word a explains the recording than word b. Not a calibrated probability.
+//   p  = the word's share within its group (older apps sent only this; two shares of one group still give
+//        ll(a) - ll(b) = ln(p(a) / p(b)) when neither was rounded to 0).
+// Two kinds of comparison, held to different standards:
+//   pair margin  ll(target) - ll(pair word), where the pair words were chosen BEFORE listening (the twin on screen and
+//                the target's one-sound contrasts, e.g. [thank, tank, sank]): a fair test of the practised contrast,
+//                whatever the engine wrote;
+//   word gap     ll(target) - ll(word the engine wrote), when that word is not one of the pair words: the engine
+//                picked it as its best guess out of everything it could have written, so it beats the target by
+//                construction (the "circular" evidence of the 7 Dec 2026 rules: "Ben." for pin with a 0.994 share,
+//                "Then" for van with 0.998). Small = the target is still a fair reading (a recognition slip); only a
+//                much larger gap than a pair margin counts as "it really sounded like another word".
+// Cut-offs (natural log), chosen on the development recordings (Speech check runs of 8 Dec 2026 18:00 and 19:54, and
+// the confirmed "vain" / "fun" / "sheep" takes of that morning), never on the evaluation run (18:54):
+//   PERFECT_MARGIN 4.6 (100x)  Perfect needs the target to beat every practised pair word by this much. Real "tree"
+//                              takes scored +3.1..+3.4 for "three" (the model leans to "three"), real "three" +8.2..+8.6.
+//   WRONG_MARGIN   3.9 (50x)   a pair word chosen before listening beats the target by this much: a real contrast
+//                              mistake (the same 0.98 two-word level as before, now never inflated by the written word).
+//   WORD_GAP       6   (400x)  another word explains the recording this much better: Wrong. On development data the
+//                              target's recognition slips reached -3.6 ("Think." for thank) and clear other words
+//                              started at -6.0 ("Ben." for pin with no puff of air; "sheep" -6.4, "then" for van -10..-11,
+//                              "fun" -16.3); 6 is the cautious end of that gap, because a Wrong needs the strongest case.
+//   NEAR_GAP       2.5 (12x)   a real near word ("vain" for van -3.0) explains it this much better: not credited as
+//                              Close ("Pool." for pull -0.8..-1.9 and "Pan." for pen -1.3 still are).
+//   CREDIT_GAP     3   (20x)   garbled text ("Cp.", "Thankink.") but the target is within this of what was heard and
+//                              wins its pairs: Close.
+// Anything in between is "not sure": a recognition doubt never becomes a Wrong.
+export const AUDIO = { PERFECT_MARGIN: 4.6, WRONG_MARGIN: 3.9, WORD_GAP: 6, NEAR_GAP: 2.5, CREDIT_GAP: 3 };
+// Contrasts the audio may decide. V/F was left out on synthetic speech (near chance there); on real recordings the
+// pair margin separated van/fan and view/few as cleanly as p/b (development runs), so it is in.
+export const AUDIO_CONTRASTS = new Set(['p/b', 'th', 'v/f']);
 const firstPron = (w) => pronounce(words(w)[0] || '').prons[0];
 /** True when the audio may compare [word] with [target]: not a difference in a contrast the audio can't judge. */
 function audioUsable(target, word) {
@@ -209,14 +229,42 @@ function audioUsable(target, word) {
   const c = classify(firstPron(target), firstPron(word));
   return !(c.kind === 'contrast' && c.contrasts.length && c.contrasts.every((x) => !AUDIO_CONTRASTS.has(x)));
 }
+const acEntry = (ac, word) => {
+  if (!Array.isArray(ac)) return null;
+  const key = words(word).join(' ');
+  return key ? ac.find((x) => x && typeof x.w === 'string' && words(x.w).join(' ') === key) || null : null;
+};
+/** ll(a) - ll(b) for this recording, or null when the engine didn't score both (or only as unusable shares). */
+export function audioDelta(ac, a, b) {
+  const ea = acEntry(ac, a); const eb = acEntry(ac, b);
+  if (!ea || !eb || ea === eb) return null;
+  if (Number.isFinite(ea.ll) && Number.isFinite(eb.ll)) return ea.ll - eb.ll;
+  if (typeof ea.p === 'number' && typeof eb.p === 'number' && ea.p > 0 && eb.p > 0) return Math.log(ea.p / eb.p);
+  return null;
+}
+/** The target's practised pair words (twins on screen, one-sound contrasts) that the engine scored. */
+function pairWordsOf(ac, target, rivalWords = []) {
+  const t = words(target).join(' ');
+  const want = new Set([...rivalWords.map((w) => words(w).join(' ')), ...contrastWords(target)]);
+  return [...want].filter((w) => w && w !== t && acEntry(ac, w) && audioUsable(target, w));
+}
+/** The smallest pair margin of [target] (the closest practised pair word), or null. */
+function pairMargin(ac, target, rivalWords) {
+  let m = null; let by = null;
+  for (const w of pairWordsOf(ac, target, rivalWords)) {
+    const d = audioDelta(ac, target, w);
+    if (d !== null && (m === null || d < m)) { m = d; by = w; }
+  }
+  return { margin: m, by };
+}
 /**
- * Raw relative score of [word], among the scored words the audio may compare with [target] (renormalised when some
- * are left out; not a calibrated probability). Null when there is nothing to compare with.
+ * Kept for display (Speech check evidence): the share of [word] among the usable scored words for [target]. The judge
+ * does not use it.
  */
 export function audioProb(ac, word, target = word) {
   if (!Array.isArray(ac)) return null;
   const scored = ac.filter((x) => x && typeof x.w === 'string' && typeof x.p === 'number' && x.p >= 0 && audioUsable(target, x.w));
-  if (scored.length < 2) return null; // a relative score needs something to compare with
+  if (scored.length < 2) return null;
   const key = words(word).join(' ');
   const e = scored.find((x) => words(x.w).join(' ') === key);
   if (!e) return null;
@@ -224,8 +272,8 @@ export function audioProb(ac, word, target = word) {
   return z > 0 ? Math.round((e.p / z) * 1000) / 1000 : null;
 }
 
-// Words that differ from a target only by a practised contrast (pen -> ben, three -> tree): the acoustic referee
-// scores the target against these.
+// Words that differ from a target only by a practised contrast (pen -> ben, three -> tree): the engine scores the
+// target against these.
 const SWAP = { P: ['B'], B: ['P'], F: ['V'], V: ['F'], TH: ['S', 'T', 'F'], S: ['TH'], T: ['TH'], DH: ['D', 'Z'], D: ['DH'], Z: ['DH'] };
 let byPhones = null;
 const phoneIndex = () => {
@@ -269,11 +317,13 @@ const SHORT = 3; // targets of 3 phonemes or fewer ("pen", "tea", "pull") are wh
  * Judges recogniser guesses against the words on screen.
  * targets: [{ id, word, accept? }]
  * opts.rivals: twin decoys on screen [{ word, accept?, of: targetId, ifOtherHeard: 'wrong'|'close' }]
- * opts.acoustic: the Sada engine's audio scores [{ w, p }] (see audioProb), or nothing
+ * opts.acoustic: the Sada engine's audio scores [{ w, p, ll }] (see above), or nothing
  * opts.snr: speech-to-noise ratio of the recording in dB (Sada engine), or nothing
  * Returns { outcome: 'hit'|'wrong'|'unclear', hits: [{ id, grade: 'perfect'|'good', note, heardAs }], heard,
- *           reason, aim?, twinOf?, contrast? }
- *   reason (for 'unclear'): 'nothing' | 'filler' | 'unsure' | 'twin-unsure'
+ *           reason, aim?, twinOf?, contrast?, by? }
+ *   reason (for 'unclear'): 'nothing' | 'filler' | 'unsure' | 'twin-unsure' | 'disagree' | 'near-unsure' | 'noisy'
+ *   by (for 'wrong'): 'audio-pair' (the practised pair word won clearly) | 'audio-word' (a real other word explains
+ *     the recording far better) | 'audio' (Twins: the twin was written and won its pair) | absent (text rules)
  *   aim: the target the answer was most likely meant for (wrong answers are counted against it)
  *   contrast: the practised sound that was heard wrong ('p/b', 'v/f', 'th')
  */
@@ -288,14 +338,25 @@ export function evaluate(targets, alts, conf = [], opts = {}) {
   return r;
 }
 
+const contrastOf = (a, b) => classify(firstPron(a), firstPron(b)).contrasts[0];
+const wordLike = (w) => /^[a-z']{2,}$/.test(w) && /[aeiouy]/.test(w);
+
 function evaluateText(targets, alts, conf = [], opts = {}) {
   const rivals = opts.rivals || [];
+  const ac = opts.acoustic;
   const heard = (alts || [])[0] ? String(alts[0]).trim() : '';
   const guesses = distinctGuesses(alts);
   if (!guesses.length || !words(alts[0]).length) return { outcome: 'unclear', reason: 'nothing', hits: [], heard };
   if (words(alts[0]).every((w) => FILLERS.has(w))) return { outcome: 'unclear', reason: 'filler', hits: [], heard };
   const c0 = confOf(conf[0]);
   const top = guesses[0];
+  const topWords = words(top.text);
+  const heardWord = topWords.length === 1 ? topWords[0] : null;           // the engine's single written word, if any
+  // a pronounceable word ("then", "vain", "Bom"), not a fragment ("Cp", "Mth", "V"): the app's lexicon is no English
+  // dictionary ("then" is not in it), so this is decided by shape and the audio gap does the rest
+  const heardWordLike = !!heardWord && wordLike(heardWord);
+  const rivalWordsOf = (t) => rivals.filter((d) => d.of === t.id).map((d) => d.word);
+  const gapOf = (t) => (heardWord ? audioDelta(ac, t.word, heardWord) : null);
 
   const table = targets.map((t) => ({ t, m: guesses.map((g) => matchGuess(t.word, g.text, t.accept || [])) }));
   const topSame = table.filter((r) => r.m[0].kind === 'same');
@@ -303,28 +364,39 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
   // 1) hits
   const hits = [];
   let disagree = null;
+  let nearDoubt = null; // a real near word that explains the recording clearly better than the target
   for (const { t, m } of table) {
     const m0 = m[0];
     if (m0.kind === 'same') {
-      const pa = audioProb(opts.acoustic, t.word);
-      if (pa !== null && pa < AUDIO.CLOSE) { disagree = disagree || t; continue; } // the text says target, the sounds don't
-      const unsure = (c0 !== null && c0 < 0.5) || (pa !== null && pa < AUDIO.PERFECT);
-      hits.push({ id: t.id, grade: unsure ? 'good' : 'perfect', note: unsure ? (pa !== null && pa < AUDIO.PERFECT ? 'audio-unsure' : 'unsure') : (m0.spelled ? '' : 'same-sound') });
+      const { margin } = pairMargin(ac, t.word, rivalWordsOf(t));
+      if (margin !== null && margin < 0) { disagree = disagree || t; continue; } // the text says target, the sounds favour its pair
+      const audioUnsure = margin !== null && margin < AUDIO.PERFECT_MARGIN;
+      const unsure = (c0 !== null && c0 < 0.5) || audioUnsure;
+      hits.push({ id: t.id, grade: unsure ? 'good' : 'perfect', note: unsure ? (audioUnsure ? 'audio-unsure' : 'unsure') : (m0.spelled ? '' : 'same-sound') });
       continue;
     }
-    if (m0.kind === 'near') { hits.push({ id: t.id, grade: 'good', note: m0.clipped ? 'clipped' : 'close', heardAs: top.text }); continue; }
+    if (m0.kind === 'near') {
+      // a REAL different word one sound away ("vain" for van, "sheep" for ship): credit only if the target is still a fair reading
+      const g = !m0.clipped && heardWordLike ? gapOf(t) : null;
+      if (g !== null && g <= -AUDIO.NEAR_GAP) { nearDoubt = nearDoubt || { t, g }; continue; }
+      hits.push({ id: t.id, grade: 'good', note: m0.clipped ? 'clipped' : 'close', heardAs: top.text });
+      continue;
+    }
     if (topSame.length) continue; // the top guess is another word on screen: no second-guess credit
     const k = m.findIndex((x, i) => i > 0 && (x.kind === 'same' || x.kind === 'near'));
     if (k < 0) continue;
     const rivalTop = rivals.some((d) => d.of === t.id && ['same'].includes(matchGuess(d.word, top.text, d.accept || []).kind));
+    if (rivalTop) continue; // the twin is the top guess: a lower guess of the target is not credit (see 2)
     // a lower guess counts only if the recogniser was torn between similar sounds, never next to an unrelated word
     const related = m0.kind === 'contrast' || m0.ratio <= 0.5;
-    if (rivalTop ? (k === 1 && !(c0 !== null && c0 >= 0.8)) : related) {
-      hits.push({ id: t.id, grade: 'good', note: 'second', heardAs: top.text });
-    }
+    if (related) hits.push({ id: t.id, grade: 'good', note: 'second', heardAs: top.text });
   }
   if (hits.length) return { outcome: 'hit', hits, heard };
   if (disagree) return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: disagree.id };
+  if (nearDoubt) {
+    if (nearDoubt.g <= -AUDIO.WORD_GAP) return { outcome: 'wrong', hits: [], heard, aim: nearDoubt.t.id, by: 'audio-word' };
+    return { outcome: 'unclear', reason: 'near-unsure', hits: [], heard, aim: nearDoubt.t.id };
+  }
 
   const strongConf = (min) => c0 !== null && c0 >= min;
   if (c0 !== null && c0 < 0.4) return { outcome: 'unclear', reason: 'unsure', hits: [], heard };
@@ -333,20 +405,23 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
   for (const d of rivals) {
     const t = targets.find((x) => x.id === d.of);
     if (!t || matchGuess(d.word, top.text, d.accept || []).kind !== 'same') continue;
-    const contrast = classify(pronounce(norm(t.word).split(' ')[0]).prons[0], pronounce(norm(d.word).split(' ')[0]).prons[0]).contrasts[0];
+    const contrast = contrastOf(t.word, d.word);
     if (d.ifOtherHeard === 'close') return { outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: 'twin', heardAs: d.word }], heard };
-    const pw = audioProb(opts.acoustic, d.word, t.word);
-    if (pw !== null) { // the sounds decide whether the text's "twin" is a real mistake
-      if (pw >= AUDIO.WRONG) return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast, by: 'audio' };
-      const pt = audioProb(opts.acoustic, t.word, t.word);
-      return { outcome: 'unclear', reason: pt !== null && pt >= AUDIO.PERFECT ? 'disagree' : 'twin-unsure', hits: [], heard, aim: t.id, contrast };
+    const dl = audioDelta(ac, t.word, d.word);
+    if (dl !== null) { // the sounds decide whether the text's "twin" is a real mistake
+      if (dl <= -AUDIO.WRONG_MARGIN) return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast, by: 'audio' };
+      return { outcome: 'unclear', reason: dl >= 0 ? 'disagree' : 'twin-unsure', hits: [], heard, aim: t.id, contrast };
     }
+    // text only (the phone's recogniser): when the target is among its guesses too, the recogniser was torn, so
+    // Wrong needs a confident top guess
+    const targetAmong = guesses.some((g) => ['same', 'near'].includes(matchGuess(t.word, g.text, t.accept || []).kind));
     const support = guesses.filter((g) => {
       const toRival = matchGuess(d.word, g.text, d.accept || []).kind;
       const toTarget = matchGuess(t.word, g.text, t.accept || []).kind;
       return (toRival === 'same' || toRival === 'near') && toTarget !== 'same' && toTarget !== 'near';
     }).length;
-    if (strongConf(0.7) || support >= 2) return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast };
+    const sure = targetAmong ? strongConf(0.8) : (strongConf(0.7) || support >= 2);
+    if (sure) return { outcome: 'wrong', hits: [], heard, twinOf: t.id, aim: t.id, contrast };
     return { outcome: 'unclear', reason: 'twin-unsure', hits: [], heard, aim: t.id, contrast };
   }
 
@@ -354,23 +429,52 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
   const ranked = [...table].sort((a, b) => RANK[a.m[0].kind] - RANK[b.m[0].kind] || a.m[0].cost - b.m[0].cost);
   const near = ranked[0];
   if (near && near.m[0].kind === 'contrast') {
-    const heardWord = words(top.text).find((w) => classify(pronounce(words(near.t.word)[0] || '').prons[0], pronounce(w).prons[0]).kind === 'contrast');
-    const pw = heardWord ? audioProb(opts.acoustic, heardWord, near.t.word) : null;
-    if (pw !== null) {
-      if (pw >= AUDIO.WRONG) return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0], by: 'audio' };
-      const pt = audioProb(opts.acoustic, near.t.word);
-      return { outcome: 'unclear', reason: pt !== null && pt >= AUDIO.PERFECT ? 'disagree' : 'unsure', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
+    const t = near.t;
+    const cw = words(top.text).find((w) => classify(pronounce(words(t.word)[0] || '').prons[0], pronounce(w).prons[0]).kind === 'contrast');
+    const audio = audioVerdict(t, cw);
+    if (audio) return audio;
+    if (ac && Array.isArray(ac) && ac.length) {
+      return { outcome: 'unclear', reason: 'unsure', hits: [], heard, aim: t.id, contrast: near.m[0].contrasts[0] };
     }
     const want = near.m[0].contrasts.join();
     const support = near.m.filter((x) => x.kind === 'contrast' && x.contrasts.join() === want).length;
-    if (strongConf(0.7) || support >= 2) return { outcome: 'wrong', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
-    return { outcome: 'unclear', reason: 'unsure', hits: [], heard, aim: near.t.id, contrast: near.m[0].contrasts[0] };
+    if (strongConf(0.7) || support >= 2) return { outcome: 'wrong', hits: [], heard, aim: t.id, contrast: near.m[0].contrasts[0] };
+    return { outcome: 'unclear', reason: 'unsure', hits: [], heard, aim: t.id, contrast: near.m[0].contrasts[0] };
   }
 
-  // 3b) the text is garbled ("Den", "Then.") but the sounds are clearly the target: partial credit, never Perfect
-  const credited = targets.map((t) => ({ t, p: audioProb(opts.acoustic, t.word) })).filter((x) => x.p !== null && x.p >= AUDIO.CREDIT)
-    .sort((a, b) => b.p - a.p)[0];
-  if (credited) return { outcome: 'hit', hits: [{ id: credited.t.id, grade: 'good', note: 'audio', heardAs: top.text }], heard };
+  // the engine's audio scores, whatever it wrote: a practised pair word that clearly beat the target (and is itself a
+  // fair reading of the recording), or another word that explains the recording far better than the target
+  function audioVerdict(t, word) {
+    const w = word || heardWord;
+    const { margin, by } = pairMargin(ac, t.word, rivalWordsOf(t));
+    if (margin !== null && margin <= -AUDIO.WRONG_MARGIN) {
+      const fair = !w || audioDelta(ac, by, w) === null || audioDelta(ac, by, w) > -AUDIO.WORD_GAP;
+      if (fair) return { outcome: 'wrong', hits: [], heard, aim: t.id, contrast: contrastOf(t.word, by), by: 'audio-pair', heardAs: by };
+    }
+    if (w && wordLike(w)) {
+      const g = audioDelta(ac, t.word, w);
+      if (g !== null && g <= -AUDIO.WORD_GAP) return { outcome: 'wrong', hits: [], heard, aim: t.id, contrast: contrastOf(t.word, w), by: 'audio-word', heardAs: w };
+    }
+    return null;
+  }
+
+  // 3a) a garbled or unrelated text, but the sounds clearly say the practised pair word / another real word
+  if (targets.length === 1) {
+    const audio = audioVerdict(targets[0], null);
+    if (audio) return audio;
+  }
+
+  // 3b) the text is garbled ("Cp.", "Thankink.") but the target is still a fair reading of the sounds and beats its
+  // pair words: partial credit, never Perfect
+  if (heardWord) {
+    for (const t of targets) {
+      const g = gapOf(t);
+      if (g === null || g < -AUDIO.CREDIT_GAP) continue;
+      const { margin } = pairMargin(ac, t.word, rivalWordsOf(t));
+      if (margin !== null && margin < 0) continue;
+      return { outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: 'audio', heardAs: top.text }], heard };
+    }
+  }
 
   // 4) an unrelated word: Wrong only on strong evidence (short targets need more)
   const shortest = Math.min(...targets.map((t) => phrasePhones(words(t.word)).prons[0].length));

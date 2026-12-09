@@ -43,21 +43,26 @@ test('scores are exported as raw relative scores, never as probabilities or perc
 
 test('the reason matches the judge for agreement, a twin caught by the audio, and too little evidence', () => {
   const t = item('pack', 'pack'), b = item('pack', 'back');
-  const r1 = judgementRecord(t, null, { alts: ['pack'], ac: [{ w: 'pack', p: 0.95 }, { w: 'back', p: 0.05 }] }, { engine: 'sada' });
+  const r1 = judgementRecord(t, null, { alts: ['pack'], ac: [{ w: 'pack', p: 0.995, ll: -5 }, { w: 'back', p: 0.005, ll: -10.3 }] }, { engine: 'sada' });
   assert.equal(r1.verdict, 'perfect'); assert.equal(r1.reason, 'text-exact'); assert.equal(r1.evidence.agreement, 'agree');
+  assert.equal(r1.evidence.pairMargin, 5.3); assert.equal(r1.evidence.gapToHeard, 0);
+  assert.deepEqual(r1.rawScores[0], { w: 'pack', score: 0.995, ll: -5 }); // ll travels with the recording
+  const small = judgementRecord(t, null, { alts: ['pack'], ac: [{ w: 'pack', p: 0.95 }, { w: 'back', p: 0.05 }] }, { engine: 'sada' });
+  assert.equal(small.verdict, 'close'); assert.equal(small.reason, 'text-match-pair-margin-small'); // 19x is no Perfect margin
   const r2 = judgementRecord(b, null, { alts: ['back'], ac: [{ w: 'pack', p: 0.01 }, { w: 'back', p: 0.99 }] }, { engine: 'sada' });
-  assert.equal(r2.verdict, 'wrong'); assert.equal(r2.reason, 'audio-confirms-other-word');
+  assert.equal(r2.verdict, 'wrong'); assert.equal(r2.reason, 'audio-twin-beats-target');
   const r3 = judgementRecord(b, null, { alts: ['back'], ac: [{ w: 'pack', p: 0.2 }, { w: 'back', p: 0.8 }] }, { engine: 'sada' });
   assert.equal(r3.verdict, 'unclear'); assert.equal(r3.reason, 'insufficient-evidence-twin');
   const r4 = judgementRecord(t, null, { alts: ['pack'] }, { engine: 'android' });
   assert.equal(r4.evidence.agreement, 'no-usable-audio'); assert.equal(r4.evidence.audioUsedByJudge, false);
   // the reason always comes from the same judge that gave the verdict
-  for (const r of [r1, r2, r3, r4]) assert.equal(reasonOf(judgeAttempt(r.target === 'pack' ? (r.say === 'back' ? b : t) : t, { alts: r.alts, ac: r.rawScores.map((x) => ({ w: x.w, p: x.score })) }).detail), r.reason);
+  for (const r of [r1, small, r2, r3, r4]) assert.equal(reasonOf(judgeAttempt(r.say === 'back' ? b : t, { alts: r.alts, ac: r.rawScores.map((x) => ({ w: x.w, p: x.score, ll: x.ll })) }).detail), r.reason);
 });
 
-test('V/F raw scores are recorded but marked as not used by the judge', () => {
+test('V/F audio scores are used by the judge now (they separated van/fan and view/few on real recordings)', () => {
   const rec = judgementRecord(item('van', 'van'), null, { alts: ['van'], ac: [{ w: 'van', p: 0.6 }, { w: 'fan', p: 0.4 }] }, { engine: 'sada' });
-  assert.equal(rec.evidence.audioUsedByJudge, false); assert.equal(rec.evidence.agreement, 'no-usable-audio');
+  assert.equal(rec.evidence.audioUsedByJudge, true);
+  assert.equal(rec.verdict, 'close'); // van beat fan by only 1.5x: no Perfect margin
   assert.equal(rec.rawScores.length, 2);
 });
 

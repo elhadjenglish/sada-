@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { evaluate, audioProb, contrastWords, listenCandidates, NOISY_SNR } from '../src/lib/pronounce.js';
+import { evaluate, audioProb, audioDelta, contrastWords, listenCandidates, NOISY_SNR } from '../src/lib/pronounce.js';
 import { judge, unclearText } from '../src/lib/rush.js';
 import { judgeStage } from '../src/lib/worlds.js';
 import { replayDuel, cleanLog, logProblem, duelSchedule } from '../src/lib/battle.js';
@@ -10,63 +10,108 @@ import { rushWords } from '../scripts/rush-keywords.mjs';
 
 const T = (w) => [{ id: 1, word: w }];
 const R = (w) => ({ rivals: [{ word: w, of: 1, ifOtherHeard: 'wrong' }] });
-// audio scores from the Sada engine: probability that the recording is each word of the group
+// audio scores from the Sada engine: each word's log-likelihood ll for the recording (and its share p)
+const L = (o) => Object.entries(o).map(([w, ll]) => ({ w, p: 0.5, ll }));
+// older apps sent shares only
 const ac = (t, pt, o, po) => [{ w: t, p: pt }, { w: o, p: po }];
 
-/* ------------------------------------------------------------ audio scores (speech model forced choice) */
+/* ---------------------------------------------- audio evidence: log-likelihood ratios between two words */
+// The numbers below are real: development recordings of the Speech check runs of 8 Dec 2026 (18:00 = A, 19:54 = C),
+// re-scored by the reference engine. Never from the evaluation run (18:54).
 
-test('audio probabilities: read by word, need something to compare with, old referee scores ignored', () => {
-  assert.equal(audioProb(ac('pull', 0.2, 'bull', 0.8), 'bull'), 0.8);
-  assert.equal(audioProb([{ w: 'PULL', p: 0.7 }, { w: 'Bull', p: 0.3 }], 'pull'), 0.7); // case does not matter
-  assert.equal(audioProb(ac('pull', -1, 'bull', 0.5), 'pull'), null);                  // unscorable
-  assert.equal(audioProb([{ w: 'pull', p: 1 }], 'pull'), null);                          // a group of one proves nothing
-  assert.equal(audioProb([{ w: 'pull', s: 0.92 }, { w: 'bull', s: 0.92 }], 'pull'), null); // the old keyword "referee"
-  assert.equal(audioProb(undefined, 'pull'), null);
+test('audio evidence: ll(a) - ll(b), shares of one group as a fallback, unusable scores ignored', () => {
+  assert.equal(audioDelta(L({ three: -10, tree: -13.4 }), 'three', 'tree').toFixed(1), '3.4');
+  assert.equal(audioDelta([{ w: 'PULL', p: 0.5, ll: -2 }, { w: 'Bull', p: 0.5, ll: -7 }], 'pull', 'bull'), 5); // case does not matter
+  assert.ok(Math.abs(audioDelta(ac('pull', 0.2, 'bull', 0.8), 'pull', 'bull') - Math.log(0.25)) < 1e-9);    // older apps: ln(p/p)
+  assert.equal(audioDelta(ac('pull', 0, 'bull', 1), 'pull', 'bull'), null);  // a share rounded to 0 tells nothing exact
+  assert.equal(audioDelta(ac('pull', -1, 'bull', 0.5), 'pull', 'bull'), null); // unscorable
+  assert.equal(audioDelta([{ w: 'pull', s: 0.92 }, { w: 'bull', s: 0.92 }], 'pull', 'bull'), null); // the old keyword "referee"
+  assert.equal(audioDelta(undefined, 'pull', 'bull'), null);
+  assert.equal(audioDelta(L({ pull: -1 }), 'pull', 'pull'), null);
+  assert.equal(audioProb(ac('pull', 0.2, 'bull', 0.8), 'bull'), 0.8); // still there for display
 });
 
-test('regression: "tree" written as "three" is NOT Perfect when the sounds say tree', () => {
-  // the real-phone case: target three, the learner said tree, the transcript came back "Three."
-  const r = evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: ac('three', 0.12, 'tree', 0.88) });
-  assert.equal(r.outcome, 'unclear'); assert.equal(r.reason, 'disagree');
-  // the sounds unsure: Close at most, never Perfect
-  const c = evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: ac('three', 0.6, 'tree', 0.4) });
-  assert.equal(c.hits[0].grade, 'good'); assert.equal(c.hits[0].note, 'audio-unsure');
-  // the sounds agree: Perfect
-  assert.equal(evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: ac('three', 0.93, 'tree', 0.07) }).hits[0].grade, 'perfect');
-  // without audio scores (the phone's recogniser, a browser) the text rules are unchanged
+test('regression: "tree" written as "Three." is never Perfect (real takes r1796749100826, r1796755789365)', () => {
+  // the learner said "tree"; Parakeet wrote "Three." and the model leans to "three": three beat tree by only 3.4 / 3.1
+  for (const m of [3.4, 3.1]) {
+    const r = evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: L({ three: -5, tree: -5 - m, free: -13 }) });
+    assert.equal(r.outcome, 'hit'); assert.equal(r.hits[0].grade, 'good'); assert.equal(r.hits[0].note, 'audio-unsure');
+  }
+  // a real "three" (r1796749096587: +8.6 over tree): Perfect
+  assert.equal(evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: L({ three: -5, tree: -13.6, free: -13.2 }) }).hits[0].grade, 'perfect');
+  // the sounds favour the twin: not sure, whatever the text says
+  const d = evaluate(T('three'), ['Three.'], [], { ...R('tree'), acoustic: L({ three: -6, tree: -4 }) });
+  assert.equal(d.outcome, 'unclear'); assert.equal(d.reason, 'disagree');
+  // without audio scores (the phone's recogniser, a browser) the text rules decide
   assert.equal(evaluate(T('three'), ['Three.'], [0.9], R('tree')).hits[0].grade, 'perfect');
 });
 
-test('twins: the written twin is Wrong only when the sounds are sure too', () => {
-  assert.equal(evaluate(T('pull'), ['bull'], [], R('bull')).outcome, 'unclear');           // text alone: not sure
-  const w = evaluate(T('pull'), ['Bull.'], [], { ...R('bull'), acoustic: ac('pull', 0.01, 'bull', 0.99) });
+test('circular evidence: a word the engine picked itself needs a far larger gap than a pair chosen in advance', () => {
+  // "Den" is not one of pen's pair words (those were chosen before listening: [pen, ben]); it is the engine's own best
+  // guess, so beating the target is what it does by construction. 150x (gap 5) is not a Wrong; 600x (6.5) is
+  const den = (g) => evaluate(T('pen'), ['Den.'], [], { acoustic: L({ pen: -10 - g, ben: -10 - g + 0.5, den: -10 }) });
+  assert.equal(den(5).outcome, 'unclear');
+  assert.equal(den(6.5).outcome, 'wrong'); assert.equal(den(6.5).by, 'audio-word');
+  // a pair word chosen in advance needs 50x, whatever the engine wrote ("Ben." for pin, bin was never written)
+  assert.equal(evaluate(T('pin'), ['Ben.'], [], { ...R('bin'), acoustic: L({ pin: -14.1, bin: -10.2, ben: -10 }) }).by, 'audio-pair');
+  // the same in a share-only log from an older app: "ben" written with a 0.99 share was a Wrong before, now not sure
+  assert.equal(evaluate(T('pin'), ['Ben.'], [], { ...R('bin'), acoustic: [{ w: 'pin', p: 0.004 }, { w: 'bin', p: 0.006 }, { w: 'ben', p: 0.99 }] }).outcome, 'unclear');
+});
+
+test('van written "Then" (A r1796749059538, C r1796755708478): Wrong, because "then" explains it 20 000x better', () => {
+  // two recognisers heard "then" (19:54 run); van still beats fan (+4.8): the v/f contrast is fine, the word is not
+  for (const g of [11.0, 9.9]) {
+    const r = evaluate(T('van'), ['Then'], [], { ...R('fan'), acoustic: L({ van: -10 - g, fan: -14.8 - g, then: -10 }) });
+    assert.equal(r.outcome, 'wrong'); assert.equal(r.by, 'audio-word'); assert.equal(r.contrast, 'th');
+  }
+});
+
+test('pin written "Ben" (r1796749035219): Wrong for p/b: pin loses to bin by 4.0 though "bin" was never written', () => {
+  const r = evaluate(T('pin'), ['Ben'], [], { ...R('bin'), acoustic: L({ pin: -16.7, bin: -12.7, ben: -10 }) });
+  assert.equal(r.outcome, 'wrong'); assert.equal(r.by, 'audio-pair'); assert.equal(r.contrast, 'p/b'); assert.equal(r.heardAs, 'bin');
+  // a pack written "Beck." (r1796755642065: pack - back = -1.3): not sure, never Wrong
+  assert.equal(evaluate(T('pack'), ['Beck.'], [], { ...R('back'), acoustic: L({ pack: -12.3, back: -11, beck: -10 }) }).outcome, 'unclear');
+});
+
+test('a twin said and written as a non-word is caught by its pair ("Bom." for bull r1796749019692, "Pew." for few)', () => {
+  const bull = evaluate(T('pull'), ['Bom.'], [], { ...R('bull'), acoustic: L({ pull: -25.8, bull: -17.8, bom: -10 }) });
+  assert.equal(bull.outcome, 'wrong');
+  const few = evaluate(T('view'), ['Pew.'], [], { ...R('few'), acoustic: L({ view: -20.3, few: -10.4, pew: -10 }) });
+  assert.equal(few.outcome, 'wrong'); assert.equal(few.contrast, 'v/f'); // v/f is judged by the audio now
+  // an unrelated word: named as what was heard, not as the pair word (banana for pen, r1796749214649)
+  const ban = evaluate(T('pen'), ['Banana'], [], { acoustic: L({ pen: -37, ben: -28.2, banana: -10 }) });
+  assert.equal(ban.outcome, 'wrong'); assert.equal(ban.by, 'audio-word'); assert.equal(ban.heardAs, 'banana');
+});
+
+test('twins: the written twin is Wrong only when it beats the target by 50x', () => {
+  assert.equal(evaluate(T('pull'), ['bull'], [], R('bull')).outcome, 'unclear'); // text alone: not sure
+  const w = evaluate(T('pull'), ['Bull.'], [], { ...R('bull'), acoustic: L({ pull: -18, bull: -10 }) });
   assert.equal(w.outcome, 'wrong'); assert.equal(w.by, 'audio'); assert.equal(w.twinOf, 1);
-  assert.equal(evaluate(T('pull'), ['Bull.'], [], { ...R('bull'), acoustic: ac('pull', 0.04, 'bull', 0.96) }).outcome, 'unclear'); // < 0.98
-  const d = evaluate(T('pull'), ['Bull.'], [0.95], { ...R('bull'), acoustic: ac('pull', 0.85, 'bull', 0.15) });
-  assert.equal(d.outcome, 'unclear'); assert.equal(d.reason, 'disagree');                 // even with a confident text
+  assert.equal(evaluate(T('pull'), ['Bull.'], [], { ...R('bull'), acoustic: L({ pull: -13, bull: -10 }) }).outcome, 'unclear');
+  const d = evaluate(T('pull'), ['Bull.'], [0.95], { ...R('bull'), acoustic: L({ pull: -9, bull: -10 }) });
+  assert.equal(d.outcome, 'unclear'); assert.equal(d.reason, 'disagree'); // even with a confident text
 });
 
-test('contrast words without a twin on screen (pen / Ben, three / tree, thick / sick)', () => {
-  assert.equal(evaluate(T('pen'), ['Ben.'], [], { acoustic: ac('pen', 0.02, 'ben', 0.98) }).outcome, 'wrong');
-  assert.equal(evaluate(T('pen'), ['Ben.'], [], { acoustic: ac('pen', 0.5, 'ben', 0.5) }).outcome, 'unclear');
-  assert.equal(evaluate(T('three'), ['Tree.'], [], { acoustic: ac('three', 0.01, 'tree', 0.99) }).contrast, 'th');
-  assert.equal(evaluate(T('thick'), ['Sick.'], [], { acoustic: ac('thick', 0.9, 'sick', 0.1) }).reason, 'disagree');
+test('a real near word is no longer automatic Close: "vain" for van, "sheep" for ship (confirmed by the speaker)', () => {
+  // vain: -3.0 (r1796714704454) -> not sure; sheep: -6.4 (r1796715131314) -> Wrong
+  assert.equal(evaluate(T('van'), ['Vain'], [], { ...R('fan'), acoustic: L({ van: -13, fan: -19.5, vain: -10 }) }).outcome, 'unclear');
+  const sheep = evaluate(T('ship'), ['Sheep.'], [], { acoustic: L({ ship: -16.4, sheep: -10 }) });
+  assert.equal(sheep.outcome, 'wrong'); assert.equal(sheep.by, 'audio-word');
+  // a recognition slip stays Close: "Pool." for pull (-1.9 / -0.8), "Pan." for pen (-1.3)
+  assert.equal(evaluate(T('pull'), ['Pool.'], [], { ...R('bull'), acoustic: L({ pull: -11.9, bull: -17, pool: -10 }) }).hits[0].grade, 'good');
+  assert.equal(evaluate(T('pen'), ['Pan.'], [], { acoustic: L({ pen: -11.3, ben: -11.7, pan: -10 }) }).hits[0].grade, 'good');
+  // without audio scores the text rule is unchanged
+  assert.equal(evaluate(T('van'), ['vain'], [0.9], R('fan')).hits[0].grade, 'good');
 });
 
-test('V/F: the audio is not used (near chance on synthetic speech): text rules decide, never an audio Wrong', () => {
-  assert.equal(evaluate(T('van'), ['Fan.'], [], { ...R('fan'), acoustic: ac('van', 0.0, 'fan', 1.0) }).outcome, 'unclear');
-  assert.equal(evaluate(T('van'), ['Van.'], [], { ...R('fan'), acoustic: ac('van', 0.0, 'fan', 1.0) }).hits[0].grade, 'perfect');
-  assert.equal(audioProb(ac('view', 0.2, 'few', 0.8), 'view'), null);
-  // ...but a v/f word next to another kind of word is still compared ("Den" is not a v/f twin of "van")
-  assert.equal(audioProb([{ w: 'van', p: 0.6 }, { w: 'fan', p: 0.3 }, { w: 'den', p: 0.1 }], 'van'), 0.857);
-});
-
-test('a garbled text gets Close only when the sounds are clearly the target; otherwise not sure', () => {
-  const a3 = [{ w: 'pen', p: 0.93 }, { w: 'ben', p: 0.04 }, { w: 'den', p: 0.03 }];
-  const r = evaluate(T('pen'), ['Den.'], [], { acoustic: a3 });
-  assert.equal(r.outcome, 'hit'); assert.equal(r.hits[0].grade, 'good'); assert.equal(r.hits[0].note, 'audio');
-  assert.equal(evaluate(T('pen'), ['Den.'], [], { acoustic: [{ w: 'pen', p: 0.6 }, { w: 'ben', p: 0.1 }, { w: 'den', p: 0.3 }] }).outcome, 'unclear');
-  // the audio never makes an unrelated, confidently written word count as the target
+test('a garbled text gets Close when the target is still a fair reading and beats its pairs', () => {
+  // "Thankink." (-1.2, beats tank by 3.1), "V" for view (-1.3), "Cp." for cup (0)
+  assert.equal(evaluate(T('thank'), ['Thankink.'], [], { ...R('tank'), acoustic: L({ thank: -11.2, tank: -14.3, thankink: -10 }) }).hits[0].note, 'audio');
+  assert.equal(evaluate(T('cup'), ['Cp.'], [], { acoustic: L({ cup: -10, cub: -13.4, cp: -10 }) }).hits[0].grade, 'good');
+  // too far from what was heard, or its pair wins: not sure
+  assert.equal(evaluate(T('pen'), ['Den.'], [], { acoustic: L({ pen: -14, ben: -16, den: -10 }) }).outcome, 'unclear');
+  assert.equal(evaluate(T('pen'), ['Den.'], [], { acoustic: L({ pen: -11, ben: -10.5, den: -10 }) }).outcome, 'unclear');
+  // the audio never makes a confidently written unrelated word count as the target
   assert.notEqual(evaluate(T('pen'), ['banana'], [0.9], { acoustic: ac('pen', 0.6, 'ben', 0.4) }).outcome, 'hit');
 });
 
@@ -76,16 +121,20 @@ test('too noisy: a recording barely above the room noise cannot prove a mistake'
   assert.equal(evaluate(T('pen'), ['hello', 'hollow'], [0.9], { snr: 20 }).outcome, 'wrong');
   assert.equal(evaluate(T('pen'), ['pen'], [], { snr: 2 }).outcome, 'hit'); // a match still counts
   assert.match(unclearText({ heard: 'x', reason: 'noisy' }), /Too noisy/);
+  // an audio Wrong in a noisy recording is not sure too
+  assert.equal(evaluate(T('pin'), ['Ben'], [], { ...R('bin'), snr: 3, acoustic: L({ pin: -16.7, bin: -12.7, ben: -10 }) }).outcome, 'unclear');
 });
 
-test('the same audio scores give the same verdict in Free Play, Worlds and Duel replay', () => {
-  const a = ac('pen', 0.02, 'ben', 0.98);
-  const free = judge(T('pen'), ['Ben'], [], { acoustic: a }).outcome;
-  const g = { words: [{ id: 1, word: 'pen', y: 0.4, item: { key: 'k', accept: [] } }] };
-  const worlds = judgeStage(g, ['Ben'], [], a).outcome;
+test('the same audio scores give the same verdict in Free Play, Worlds and Duel replay (with ll, and share-only)', () => {
+  for (const a of [L({ pen: -18, ben: -10 }), [{ w: 'pen', p: 0.002 }, { w: 'ben', p: 0.998 }]]) {
+    const free = judge(T('pen'), ['Ben'], [], { acoustic: a }).outcome;
+    const g = { words: [{ id: 1, word: 'pen', y: 0.4, item: { key: 'k', accept: [] } }] };
+    const worlds = judgeStage(g, ['Ben'], [], a).outcome;
+    const sched = [{ i: 0, word: 'pen', lane: 0, at: 0, fallMs: 9000, kind: 'plain' }];
+    const rep = replayDuel(sched, [{ t: 1000, alts: ['Ben'], conf: [], ac: a }]);
+    assert.deepEqual([free, worlds, rep.wrong ? 'wrong' : 'other'], ['wrong', 'wrong', 'wrong']);
+  }
   const sched = [{ i: 0, word: 'pen', lane: 0, at: 0, fallMs: 9000, kind: 'plain' }];
-  const rep = replayDuel(sched, [{ t: 1000, alts: ['Ben'], conf: [], ac: [{ w: 'pen', p: 0.02 }, { w: 'ben', p: 0.98 }] }]);
-  assert.deepEqual([free, worlds, rep.wrong ? 'wrong' : 'other'], ['wrong', 'wrong', 'wrong']);
   const noisy = replayDuel(sched, [{ t: 1000, alts: ['hello', 'hollow'], conf: [0.9], snr: 2 }]);
   assert.equal(noisy.wrong, 0); assert.equal(noisy.unclear, 1);
 });
@@ -183,4 +232,18 @@ test('Speech check: each engine column counts only the cards that engine answere
   assert.ok(CHECK_ITEMS.length >= 35);
   for (const w of ['egg', 'pull', 'pack', 'pin', 'pen', 'van', 'view', 'three', 'thank', 'thick']) assert.ok(CHECK_ITEMS.some((x) => x.target === w), w);
   assert.ok(CHECK_ITEMS.filter((x) => x.said === 'wrong').length >= 10);
+});
+
+test('Duel log keeps the log-likelihoods, so the server judges exactly what the phone judged', () => {
+  const sched = [{ i: 0, word: 'pin', lane: 0, at: 0, fallMs: 9000, kind: 'plain' }];
+  const u = { t: 1000, alts: ['Ben'], conf: [], ac: [{ w: 'pin', p: 0.002, ll: -16.704 }, { w: 'bin', p: 0.018, ll: -12.69 }, { w: 'ben', p: 0.98, ll: -10 }] };
+  const [c] = cleanLog([u]);
+  assert.deepEqual(c.ac, [{ w: 'pin', p: 0.002, ll: -16.7 }, { w: 'bin', p: 0.018, ll: -12.69 }, { w: 'ben', p: 0.98, ll: -10 }]);
+  assert.equal(logProblem([u]), null);
+  assert.match(String(logProblem([{ ...u, ac: [{ w: 'pin', p: 0.1, ll: 'x' }] }])), /audio scores/);
+  assert.match(String(logProblem([{ ...u, ac: [{ w: 'pin', p: 0.1, ll: Infinity }] }])), /audio scores/);
+  // the phone's verdict and the server's replay agree (pin lost to its pair "bin": Wrong, p/b)
+  const phone = judge([{ id: 1, word: 'pin' }], ['Ben'], [], { acoustic: u.ac }).outcome;
+  const server = replayDuel(sched, cleanLog([u]));
+  assert.equal(phone, 'wrong'); assert.equal(server.wrong, 1);
 });

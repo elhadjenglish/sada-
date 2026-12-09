@@ -51,6 +51,24 @@
 > contrast (p/b, v/f, th), by word and by condition, on a development and an evaluation set kept apart by a stable hash
 > (thresholds may only ever be tuned on the development set).
 >
+> **Judge, 9 Dec 2026 (log-likelihood evidence).** The engine now sends each word's log-likelihood `ll` next to its
+> share `p` (`ParakeetScorer.scores`, Duel logs keep it). The judge (pronounce.js) compares two words at a time:
+> the target against pair words chosen BEFORE listening (twin, one-sound contrasts): Wrong at 50x (3.9, the old 0.98
+> two-word level), Perfect only with a 100x margin (4.6; real "tree" takes scored +3.1..+3.4 for "three"); and the
+> target against the word the engine wrote when that word is not a pair word (the engine's own best guess, which beats
+> the target by construction, the old "circular" evidence): Wrong only at 400x (6), a near real word ("vain", "sheep")
+> is not credited beyond 12x (2.5), garbled text is credited Close within 20x (3). V/F is judged by the audio (it
+> separated on real recordings). Phone recogniser: when its top guess is the twin, a lower guess of the target is not
+> credit any more ("tree, three" was Close); Wrong then needs confidence >= 0.8. Older apps' share-only scores still
+> work (ln of the share ratio). Cut-offs chosen on development runs A (18:00) and C (19:54) and the morning's three
+> confirmed errors; evaluated once on run B (18:54), which had been read in the 8 Dec diagnostic before it was set
+> aside, so it is not perfectly blind. Results (reference engine, confirmed answers, old -> new rules, same evidence):
+> development: target words 53: Perfect 36 -> 34, Close 9 -> 12, Wrong 2 -> 4, not sure 6 -> 3; other words 20:
+> caught 8 -> 18, Perfect 2 -> 0, Close 0 -> 2, not sure 10 -> 0. Evaluation (B): target words 27: Perfect 17 -> 16,
+> Close 5 -> 5, Wrong 2 -> 4, not sure 3 -> 2; other words 10: caught 2 -> 9, Perfect 1 -> 0, Close 0 -> 1, not sure
+> 7 -> 0. The extra Wrongs on B are thank and thick written "Sink." (thank lost to "sank" by 6.0, thick to "sick" by
+> 3.9): Parakeet heard an s; the acoustic evidence is mixed. Not verified on the phone.
+>
 > **Speech check flow (8 Dec 2026, after the 13:52 export).** That export showed (1) the phone's recogniser failed
 > 108/108 live takes (error 7) because Sada's microphone stays open 8 s after a take (RushMic IDLE_MS) and Android gives
 > concurrent captures silence; (2) the 400 ms pre-roll put audio from before the take (the recogniser's end beep, taps)

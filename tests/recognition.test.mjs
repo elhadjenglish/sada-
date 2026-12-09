@@ -55,7 +55,9 @@ test('digits, homophones, contractions and split words are the same word', () =>
 
 test('P/B: correct, torn, the twin said clearly, and the single unconfident guess', () => {
   assert.equal(v(twin('pull', 'bull', ['pull', 'Pull', 'pool'], [0.93])), 'perfect');
-  assert.equal(v(twin('pull', 'bull', ['bull', 'pull', 'Bull'], [0.55])), 'close'); // torn between the two: partial credit
+  // torn, with the twin on top: not sure (9 Dec 2026). The old partial credit gave Close to a "tree" that was really said
+  // (real phone take, 19:54 run: ['tree', 'three', '3']); from the text alone the two cases are the same
+  assert.equal(v(twin('pull', 'bull', ['bull', 'pull', 'Bull'], [0.55])), 'unclear');
   const clear = twin('pull', 'bull', ['bull', 'Bull', 'bowl'], [0.9]);
   assert.equal(clear.outcome, 'wrong'); assert.equal(clear.twinOf, 1); assert.equal(clear.contrast, 'p/b');
   const one = twin('pull', 'bull', ['bull'], []);
@@ -68,7 +70,9 @@ test('P/B: correct, torn, the twin said clearly, and the single unconfident gues
 
 test('V/F and TH: same rules', () => {
   assert.equal(v(twin('van', 'fan', ['fan', 'Fan', 'fun'], [0.87])), 'wrong');
-  assert.equal(v(twin('van', 'fan', ['fan', 'van'], [])), 'close');
+  assert.equal(v(twin('van', 'fan', ['fan', 'van'], [])), 'unclear'); // torn, twin on top: not sure, no penalty
+  assert.equal(v(twin('three', 'tree', ['tree', 'three', '3'], [0.708])), 'unclear'); // the real phone take
+  assert.equal(v(twin('three', 'tree', ['tree', 'three', '3'], [0.85])), 'wrong');    // a confident recogniser
   assert.equal(v(twin('leave', 'leaf', ['leaf'], [0.9], 'close')), 'close'); // the workbook's "Close (no penalty)" pairs
   assert.equal(v(judge(T('very'), ['ferry', 'fairy'], [0.9])), 'wrong');
   assert.equal(v(twin('three', 'tree', ['tree', 'Tree', 'trees'], [0.9])), 'wrong');
@@ -223,7 +227,10 @@ test('simulated test set: better than before on every fairness metric, without a
   assert.ok(now.falseRejection < before.falseRejection);
   assert.ok(now.falseAcceptance <= before.falseAcceptance);
   assert.equal(now.falseAcceptance, 0);
-  assert.ok(now.minimalPairs >= before.minimalPairs);
+  // the 9 Dec 2026 rule "twin on top, target lower: not sure" costs 3 hand-written torn cases (pb3, pb8, vf3: target
+  // said, recogniser torn) their old Close: they are not judged now (no penalty) instead of credited
+  assert.ok(now.notJudged <= 6, `not judged ${now.notJudged}`);
+  assert.ok(now.minimalPairs >= 80, `minimal pairs ${now.minimalPairs}`);
   assert.equal(now.noisePenalty, 0); assert.equal(now.unverifiablePenalty, 0);
   // the known limits stay visible in the numbers: confident misrecognitions can't be fixed from text
   assert.ok(now.falseRejection > 0); assert.ok(now.errorDetection < 100);

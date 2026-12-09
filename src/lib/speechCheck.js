@@ -5,7 +5,7 @@ import { judge } from './rush.js';
 import { judgeStage } from './worlds.js';
 import { judgeLegacy, judgeStageLegacy } from './judgeLegacy.js';
 import { pronounce } from './lexicon.js';
-import { words, audioProb } from './pronounce.js';
+import { words, audioProb, audioDelta } from './pronounce.js';
 
 /** perfect | close | wrong | unclear */
 export const verdictOf = (r) => (r.outcome === 'hit' ? (r.hits[0]?.grade === 'perfect' ? 'perfect' : 'close') : r.outcome);
@@ -112,7 +112,8 @@ export const SCORE_KIND = 'relative-raw';
 export const roleOf = (item) => (item.say === item.target ? 'target' : item.rival && item.say === item.rival ? 'rival' : 'other');
 
 /** { w, p } audio scores -> [{ w, score }] (only well-formed entries; -1 = the model could not score the word). */
-export const rawScores = (ac) => (Array.isArray(ac) ? ac.filter((a) => a && typeof a.w === 'string' && typeof a.p === 'number').map((a) => ({ w: a.w, score: a.p })) : []);
+export const rawScores = (ac) => (Array.isArray(ac) ? ac.filter((a) => a && typeof a.w === 'string' && typeof a.p === 'number')
+  .map((a) => ({ w: a.w, score: a.p, ...(Number.isFinite(a.ll) ? { ll: a.ll } : {}) })) : []);
 
 /** The label kept with a recording: who/what/which take. take: first | retry | second (phone recogniser, live). */
 export function attemptLabel(item, { runId, attemptId, take, tryIndex = 0, retryCause = null, condition = null }) {
@@ -123,19 +124,22 @@ export function attemptLabel(item, { runId, attemptId, take, tryIndex = 0, retry
 }
 
 const HIT_RULE = {
-  '': 'text-exact', 'same-sound': 'text-same-sound', 'audio-unsure': 'text-match-audio-unsure', unsure: 'text-match-low-confidence',
+  '': 'text-exact', 'same-sound': 'text-same-sound', 'audio-unsure': 'text-match-pair-margin-small', unsure: 'text-match-low-confidence',
   clipped: 'text-near', close: 'text-near', second: 'text-second-guess', twin: 'twin-accepted-as-close', audio: 'audio-credit-text-garbled',
 };
 const UNCLEAR_RULE = {
   disagree: 'text-audio-disagree', 'twin-unsure': 'insufficient-evidence-twin', unsure: 'insufficient-evidence',
-  nothing: 'no-transcript', filler: 'filler-only', noisy: 'too-noisy',
+  nothing: 'no-transcript', filler: 'filler-only', noisy: 'too-noisy', 'near-unsure': 'near-word-not-credited',
 };
 
 /** The rule behind a verdict, from the judge's detail. */
 export function reasonOf(detail) {
   if (!detail || !detail.outcome) return 'unknown';
   if (detail.outcome === 'hit') { const n = detail.hits?.[0]?.note ?? ''; return HIT_RULE[n] || `hit-${n}`; }
-  if (detail.outcome === 'wrong') return detail.by === 'audio' ? 'audio-confirms-other-word' : 'text-heard-other-word';
+  if (detail.outcome === 'wrong') {
+    return { audio: 'audio-twin-beats-target', 'audio-pair': 'audio-pair-word-beats-target', 'audio-word': 'audio-other-word-fits-far-better' }[detail.by]
+      || 'text-heard-other-word';
+  }
   return UNCLEAR_RULE[detail.reason] || `unclear-${detail.reason || 'unknown'}`;
 }
 
@@ -153,8 +157,13 @@ export function evidenceOf(item, transcript, ac) {
     targetScore: (sc.find((a) => norm1(a.w) === norm1(item.target)) || {}).score ?? null,
     audioUsedByJudge: usable,
     agreement: !usable ? 'no-usable-audio' : !tw || !aw ? 'n/a' : tw === aw ? 'agree' : 'disagree',
+    // what the judge compares (log-likelihood differences, see pronounce.js): the target against its twin, and the
+    // target against the word the engine wrote (0 when it wrote the target)
+    pairMargin: item.rival ? round2(audioDelta(ac, item.target, item.rival)) : null,
+    gapToHeard: tw ? (tw === norm1(item.target) ? 0 : round2(audioDelta(ac, item.target, tw))) : null,
   };
 }
+const round2 = (x) => (x === null || x === undefined ? null : Math.round(x * 100) / 100);
 
 /**
  * One judgement of one attempt, as stored with its recording and in the results.

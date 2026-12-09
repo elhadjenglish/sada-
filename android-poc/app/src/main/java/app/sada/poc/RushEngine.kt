@@ -85,8 +85,11 @@ object RushEngine {
         ort = null; recognizer = null; loaded = false; mode = ""
     }
 
-    /** What the engine made of one recording. [ac]: raw audio scores (word, relative score 0..1 within the group, not calibrated, or -1), empty without them. */
-    data class Analysis(val text: String, val asrMs: Long, val scoreMs: Long, val ac: List<Pair<String, Double>>, val mode: String)
+    /**
+     * What the engine made of one recording. [ac]: audio scores per word (share within its group 0..1 or -1, and the
+     * log-likelihood ll the judge compares between words; not calibrated), empty without them.
+     */
+    data class Analysis(val text: String, val asrMs: Long, val scoreMs: Long, val ac: List<ParakeetScorer.Score>, val mode: String)
 
     /** Text and audio scores for 16 kHz samples. [groups]: the candidate words per target ([["three","tree"], ...]). */
     fun analyze(samples: FloatArray, groups: List<List<String>>): Analysis = synchronized(lock) {
@@ -99,9 +102,9 @@ object RushEngine {
             val lp = o.logprobs(padded)
             val text = o.scorer.greedy(lp)
             val t1 = SystemClock.elapsedRealtime()
-            val ac = LinkedHashMap<String, Double>()
-            for (g in scoringGroups(text, groups)) for ((w, p) in o.scorer.choice(lp, g)) ac.putIfAbsent(w, p)
-            return Analysis(text, t1 - t0, SystemClock.elapsedRealtime() - t1, ac.toList(), "ort")
+            val ac = LinkedHashMap<String, ParakeetScorer.Score>()
+            for (g in scoringGroups(text, groups)) for (s in o.scorer.scores(lp, g)) ac.putIfAbsent(s.w, s)
+            return Analysis(text, t1 - t0, SystemClock.elapsedRealtime() - t1, ac.values.toList(), "ort")
         }
         val r = recognizer ?: return Analysis("", 0, 0, emptyList(), "")
         val t0 = SystemClock.elapsedRealtime()

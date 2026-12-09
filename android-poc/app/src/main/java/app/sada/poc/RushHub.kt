@@ -174,10 +174,10 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         if (RushEngine.norm(a.text).isEmpty()) {
             emit(ev(sid, "error").put("code", 7).put("why", "nothing recognised").also { e -> recId?.let { e.put("recId", it) } }); return
         }
-        // raw audio scores: { w: word, p: the word's relative score among its candidate group (0..1, sums to 1 over the
-        // group; NOT a calibrated probability), -1 = unscorable }
+        // audio scores: { w: word, p: its share within its candidate group (0..1, -1 = unscorable), ll: its log-likelihood
+        // for this recording (the judge compares ll between two words; neither is a calibrated probability) }
         val ac = JSONArray()
-        for ((w, p) in a.ac) ac.put(JSONObject().put("w", w).put("p", p))
+        for (s in a.ac) ac.put(JSONObject().put("w", s.w).put("p", s.p).also { o -> s.ll?.let { o.put("ll", it) } })
         val out = ev(sid, "result").put("alts", JSONArray().put(a.text)).put("conf", JSONArray()).put("engine", "sada")
             .put("engineMode", a.mode).put("asrMs", a.asrMs).put("refereeMs", a.scoreMs).put("mic", info.route)
             .put("snr", Math.round(info.speechDb - info.noiseDb).toInt()).put("peak", Math.round(info.peak * 100) / 100.0)
@@ -218,7 +218,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         val o = JSONObject().put("type", "analysis").put("sid", sid).put("kind", kind).put("at", System.currentTimeMillis()).put("outcome", outcome)
         if (a != null) {
             val sc = JSONArray()
-            for ((w, p) in a.ac) sc.put(JSONObject().put("w", w).put("score", p))
+            for (s in a.ac) sc.put(JSONObject().put("w", s.w).put("score", s.p).also { o -> s.ll?.let { o.put("ll", it) } })
             o.put("transcript", a.text).put("engineMode", a.mode).put("asrMs", a.asrMs).put("scoreMs", a.scoreMs)
                 .put("rawScores", sc).put("scoreKind", "relative-raw")
         }

@@ -197,11 +197,22 @@ class ParakeetScorer(tokens: List<String>) {
     }
 
     /** Raw relative score of each word among [words] for this audio (softmax of their log-probabilities; not calibrated); -1 if unscorable. */
-    fun choice(lp: Array<FloatArray>, words: List<String>): List<Pair<String, Double>> {
+    fun choice(lp: Array<FloatArray>, words: List<String>): List<Pair<String, Double>> = scores(lp, words).map { it.w to it.p }
+
+    /**
+     * One word's audio score. [ll]: its log-likelihood for this recording (null = unscorable); only differences between
+     * two words mean something (ll(a) - ll(b) = how many times better a explains the recording, as a natural log).
+     * [p]: its share within [words] (softmax, rounded to 0.001; -1 = unscorable). Neither is a calibrated probability.
+     */
+    data class Score(val w: String, val p: Double, val ll: Double?)
+
+    fun scores(lp: Array<FloatArray>, words: List<String>): List<Score> {
         val sc = words.map { wordLogProb(lp, it) }
-        val best = sc.filterNotNull().maxOrNull() ?: return words.map { it to -1.0 }
+        val best = sc.filterNotNull().maxOrNull() ?: return words.map { Score(it, -1.0, null) }
         val e = sc.map { if (it == null) 0.0 else exp(it - best) }
         val z = e.sum()
-        return words.mapIndexed { i, w -> w to if (sc[i] == null) -1.0 else Math.round(e[i] / z * 1000) / 1000.0 }
+        return words.mapIndexed { i, w ->
+            Score(w, if (sc[i] == null) -1.0 else Math.round(e[i] / z * 1000) / 1000.0, sc[i]?.let { Math.round(it * 100) / 100.0 })
+        }
     }
 }

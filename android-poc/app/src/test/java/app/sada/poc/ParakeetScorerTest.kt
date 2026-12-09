@@ -86,4 +86,16 @@ class ParakeetScorerTest {
             i++; return b.toString() }
         private fun numv(): Double { val st = i; while (i < s.length && (s[i].isDigit() || s[i] in "+-.eE")) i++; return s.substring(st, i).toDouble() }
     }
+
+    @Test fun scoresCarryTheLogLikelihoodNextToTheShare() {
+        val lp = logprobs()
+        val words = listOf("three", "tree", "free")
+        val sc = scorer.scores(lp, words)
+        assertEquals(words, sc.map { it.w })
+        for ((s, c) in sc.zip(scorer.choice(lp, words))) assertEquals(c.second, s.p, 0.0)
+        for (s in sc) assertEquals(scorer.wordLogProb(lp, s.w)!!, s.ll!!, 0.006)
+        // the shares follow from the log-likelihoods: p(a) / p(b) = exp(ll(a) - ll(b))
+        val (a, b) = sc[0] to sc[1]
+        assertEquals(Math.log(a.p / b.p), a.ll!! - b.ll!!, 0.02)
+    }
 }

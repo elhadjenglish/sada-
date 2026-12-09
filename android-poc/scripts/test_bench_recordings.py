@@ -61,7 +61,7 @@ def build(path, recs, legacy=()):
 
 def run():
     specs = [
-        dict(id='r1', run='runA', att='runA-a1', target='three', say='three', alts=['three'], ac=[{'w': 'three', 'p': 0.9}, {'w': 'tree', 'p': 0.1}]),
+        dict(id='r1', run='runA', att='runA-a1', target='three', say='three', alts=['three'], ac=[{'w': 'three', 'p': 0.995}, {'w': 'tree', 'p': 0.005}]),
         dict(id='r2', run='runA', att='runA-a2', target='three', say='tree', alts=['Three.'], ac=[{'w': 'three', 'p': 0.26}, {'w': 'tree', 'p': 0.74}]),
         dict(id='r3', run='runA', att='runA-a3', target='pack', say='back', alts=['back'], ac=[{'w': 'pack', 'p': 0.01}, {'w': 'back', 'p': 0.99}]),
         dict(id='r4', run='runA', att='runA-a4', target='pack', say='pack', alts=['back'], ac=[{'w': 'pack', 'p': 0.005}, {'w': 'back', 'p': 0.995}]),
@@ -111,8 +111,9 @@ def run():
     assert set(dev) == {'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'}
     # the regression: tree written as Three. with the sounds saying tree is NOT accepted
     assert dev['r2']['role'] == 'rival' and dev['r2']['outcome'] == 'unclear' and dev['r2']['reason'] == 'text-audio-disagree', dev['r2']
-    # when the audio agrees with the wrong transcript, it IS accepted as Perfect, and the benchmark shows it
-    assert dev['r5']['outcome'] == 'accepted-perfect', dev['r5']
+    # when the audio leans to the wrong transcript (19x, below the 100x Perfect margin) it is still accepted, as Close
+    # since 9 Dec 2026 (no longer Perfect), and the benchmark shows it
+    assert dev['r5']['outcome'] == 'accepted-close', dev['r5']
     assert dev['r1']['outcome'] == 'perfect' and dev['r3']['outcome'] == 'caught' and dev['r4']['outcome'] == 'wrong'
     assert dev['r6']['outcome'] == 'no-decision' and dev['r6']['take'] == 'retry'
     assert dev['r7']['cat'] == 'vf'
@@ -125,7 +126,7 @@ def run():
     assert set(gt) == {'r1', 'r2', 'r5', 'r7', 'r6'}, sorted(gt)
     assert gt['r1']['recognition'] == 'exact' and gt['r1']['judgement'] == 'appropriate' and gt['r1']['origin'] == 'app'  # app answer beats the file
     assert gt['r2']['recognition'] == 'different' and gt['r2']['judgement'] == 'not-judged'
-    assert gt['r5']['said'] == 'tree' and gt['r5']['verdict'] == 'perfect' and gt['r5']['judgement'] == 'inappropriate'
+    assert gt['r5']['said'] == 'tree' and gt['r5']['verdict'] == 'close' and gt['r5']['judgement'] == 'inappropriate'
     assert gt['r7']['said'] == 'vain' and gt['r7']['recognition'] == 'different' and gt['r7']['judgement'] == 'inappropriate'
     assert gt['r6']['origin'] == 'truth-file' and gt['r6']['recognition'] == 'no-transcript' and gt['r6']['judgement'] == 'no-decision'
     assert 'r3' not in gt and 'r4' not in gt

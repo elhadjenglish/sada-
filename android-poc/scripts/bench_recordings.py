@@ -151,7 +151,7 @@ def check_record(rec_id, lines, bad_lines):
 
 def load_exports(paths):
     recs = OrderedDict()   # recId -> record
-    notes, no_audio = [], []
+    notes, no_audio, phone = [], [], []
     for path in paths:
         z = zipfile.ZipFile(path)
         names = set(z.namelist())
@@ -200,9 +200,18 @@ def load_exports(paths):
                 res = {}
             for run in res.get('runs', []) or []:
                 for row in run.get('rows', []) or []:
+                    live = [a for a in row.get('attempts', []) or [] if a.get('engine') == 'android' and a.get('take') == 'second']
                     for a in row.get('attempts', []) or []:
                         if not a.get('recId'):
                             no_audio.append(a)
+                    # the phone recogniser's own live take (one per card): its confidences are kept on the row
+                    for a in live:
+                        raw = row.get('androidRaw') or {}
+                        phone.append(dict(export=os.path.basename(path), runId=run.get('runId'), attemptId=a.get('attemptId'), n=row.get('n'),
+                                          target=row.get('target'), say=row.get('say'), rival=row.get('rival'), mode=row.get('mode'), cat=row.get('cat'),
+                                          alts=a.get('alts') or [], conf=raw.get('conf', []) if len(live) == 1 else [],
+                                          device=a.get('verdict'), reason=a.get('reason')))
+    load_exports.phone = phone
     return recs, notes, no_audio
 
 
@@ -313,9 +322,11 @@ def rejudge(recs, model_dir, node):
         hw = ''.join(c for c in text.lower() if c.isalpha() or c == ' ').split()
         if len(hw) == 1 and hw[0] not in group:
             group.append(hw[0])
-        post = choice(m, lp, group)[0] if len(group) >= 2 else {}
+        post, lls = choice(m, lp, group) if len(group) >= 2 else ({}, {})
+        # as RushEngine sends them: the share p and the log-likelihood ll the judge compares between words
+        ac = [{'w': w, 'p': p, **({'ll': round(float(lls[w]), 2)} if lls.get(w) is not None else {})} for w, p in post.items()]
         items.append(dict(recId=r['recId'], n=lab.get('item'), target=lab['target'], say=lab['say'], rival=lab.get('rival'), mode=lab.get('mode'),
-                          cat=lab.get('cat'), alts=[text] if text else [], ac=[{'w': w, 'p': p} for w, p in post.items()]))
+                          cat=lab.get('cat'), alts=[text] if text else [], ac=ac))
     js = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'lib', 'speechCheck.js')
     code = """
 const fs = await import('node:fs');
@@ -443,6 +454,61 @@ def ground_truth(recs, extra, node, out):
     return res
 
 
+def phone_section(phone, recs, node, out):
+    """The phone recogniser's live takes: a separate utterance from the Parakeet recording, with no answer of its own,
+    so it is reported by the REQUESTED word (not ground truth), with the recorded verdict and this checkout's judge."""
+    if not phone:
+        return []
+    uniq = list({p['attemptId'] or id(p): p for p in phone}.values())
+    js = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'src', 'lib')
+    code = """
+const fs = await import('node:fs');
+const { judgeAttempt } = await import(%s);
+const { matchGuess } = await import(%s);
+const [items, pairs] = JSON.parse(fs.readFileSync(0, 'utf8'));
+console.log(JSON.stringify([items.map((c) => (c.alts.length ? judgeAttempt(c, { alts: c.alts, conf: c.conf }).now : null)),
+  pairs.map(([a, b]) => (String(a).trim() && String(b).trim() ? matchGuess(a, b).kind === 'same' : false))]));
+""" % (json.dumps('file://' + js + '/speechCheck.js'), json.dumps('file://' + js + '/pronounce.js'))
+    # Parakeet's transcript of the same card in the same run (its last labelled take), for "both heard the same word"
+    para = {}
+    for r in recs:
+        lab = (r['facts'] or {}).get('label') or {}
+        live = (r['facts'] or {}).get('live') or {}
+        if lab and live.get('transcript'):
+            para[(lab.get('runId'), lab.get('item'))] = live.get('transcript')
+    pairs = []
+    for p in uniq:
+        top = p['alts'][0] if p['alts'] else ''
+        pairs.append([p['say'], top]); pairs.append([p['target'], p['say']])
+        pairs.append([top, para.get((p['runId'], p['n']), '') or '~'])
+    try:
+        pr = subprocess.run([node, '--input-type=module', '-e', code], input=json.dumps([uniq, pairs]), capture_output=True, text=True)
+        now, same = json.loads(pr.stdout)
+    except OSError:
+        out.append('== PHONE RECOGNISER: Node.js not available, skipped'); return []
+    except ValueError:
+        out.append('== PHONE RECOGNISER: the judge failed: ' + (pr.stderr.strip().splitlines() or ['?'])[-1]); return []
+    res = []
+    for k, p in enumerate(uniq):
+        res.append(dict(p, now=now[k], recognised=bool(p['alts']) and same[3 * k], targetCard=same[3 * k + 1],
+                        both=bool(p['alts']) and same[3 * k + 2] and not same[3 * k], parakeet=para.get((p['runId'], p['n']))))
+    out.append('')
+    out.append(f"== PHONE RECOGNISER live takes: {len(res)} (a second utterance, not the Parakeet recording; labelled by the REQUESTED word, not confirmed)")
+    ans = [x for x in res if x['alts']]
+    out.append(f"   answered {len(ans)}/{len(res)}; top guess = the requested word for {sum(x['recognised'] for x in ans)}/{len(ans)}")
+    for col, key in (('recorded verdicts', 'device'), ('this checkout', 'now')):
+        t = [x for x in res if x['targetCard']]; o = [x for x in res if not x['targetCard']]
+        c = lambda xs, v: sum(1 for x in xs if x[key] == v)
+        out.append(f"   {col:<18} target cards n={len(t)}: Perfect {c(t,'perfect')}, Close {c(t,'close')}, Wrong {c(t,'wrong')}, not sure {c(t,'unclear')}, no answer {c(t,None)}"
+                   f" | other cards n={len(o)}: caught {c(o,'wrong')}, Perfect {c(o,'perfect')}, Close {c(o,'close')}, not sure {c(o,'unclear')}, no answer {c(o,None)}")
+    both = [x for x in res if x['both']]
+    if both:
+        out.append('   both recognisers heard the same other word (two utterances, two models: a hint of how it sounded, not proof):')
+        for x in both:
+            out.append(f"     #{x['n']} asked {x['say']!r}: phone {x['alts'][0]!r}, Parakeet {x['parakeet']!r}")
+    return res
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('exports', nargs='+')
@@ -492,6 +558,7 @@ def main(argv=None):
                    + ("record more runs, or use --split-by attempt" if a.split_by == 'run' else "record more attempts"))
 
     truth = ground_truth(complete, extra, a.node, out)
+    phone_res = phone_section(getattr(load_exports, 'phone', []), list(recs.values()), a.node, out)
     device = cases_from(complete, lambda r: r['facts']['live'].get('verdict'))
     out.append('')
     out.append('The sections below use the REQUESTED word as the label (not ground truth): read them as "what was asked", not "what was said".')
@@ -508,8 +575,8 @@ def main(argv=None):
         with open(a.json, 'w') as f:
             json.dump(dict(recordings=[dict(recId=r['recId'], export=os.path.basename(r['export']), wav=r['wav'], status=r['status'],
                                             problems=r['problems'], split=r.get('split')) for r in recs.values()],
-                           groundTruth=truth, device=device, rejudged=rej, splitBy=a.split_by), f, indent=1)
-    return dict(recs=recs, device=device, truth=truth)
+                           groundTruth=truth, phone=phone_res, device=device, rejudged=rej, splitBy=a.split_by), f, indent=1)
+    return dict(recs=recs, device=device, truth=truth, phone=phone_res)
 
 
 if __name__ == '__main__':
