@@ -275,6 +275,39 @@ confidence, waiting time) is stored on the phone and judged by the current judge
 6. Difficult pairs to say on purpose in the games: pull/bull, pack/back, pin/bin, van/fan, view/few, three/tree,
    thank/tank, thick/sick. Expected: saying the twin clearly is Wrong; saying the target clearly is Perfect.
 
+## Judge v3 (11 Dec 2026): accent variants, phrases, every spelling
+
+What was wrong with v2 (measured on the real exports of 8-9 Dec 2026):
+- Audio scores were only computed for single words, and only against REAL words one practised sound away (from the
+  lexicon). Most typical Arabic-speaker mistakes are not real words ("fife", "mab", "shib", "broud", "fegetable"), and
+  15 of the 37 Speech check cards (five, month, map, ship, egg, tea, bus, go, seat, the phrases and long words) had no
+  audio comparison at all. On those cards a mistake the recogniser "corrected" into the target word ("Five." for fife)
+  could only be judged by the text: 8 of 22 deliberate imitation errors (9 Dec R4/R5) got Perfect.
+- The engine's word score summed over the 6 shortest ways to write a word with the model's pieces. For phrases and
+  longer words that could miss the spelling the model really uses ("proud" = `▁p rou d`), so a near spelling scored as
+  a far better fit. Single words were not affected (the new sum gives identical numbers on them).
+- Homophones and letter names outside the small lexicon ("too", "write", "sea") were only spelling guesses, so a
+  correctly said "two" written "too" could not be Perfect.
+- The phone keeps at most 120 recordings; a test export lost 18 WAVs. The Duel log kept only 8 audio scores.
+
+What v3 does:
+- `accentVariants(target)`: the target written with the typical substitutions (p->b, v->f, th->t/s, voiced th->d/z),
+  only where the letters really spell that sound; for phrases, one content word at a time. Chosen before listening,
+  so they are fair pair words: the existing pair rules (Wrong at -3.9, Perfect needs +4.6) apply to them unchanged.
+- Groups of up to 8 words per target (6 targets), phrases scored whole (`ParakeetScorer.graphLogProb`: an exact CTC
+  pass over every piece spelling, spaces as word starts). Duel logs keep up to 48 scores (`AC_MAX`).
+- About 130 hand-checked homophones and letter names in the lexicon (two/too/to, sea/see/C, buy/by/bye, right/write...).
+- The phone keeps up to 500 recordings (about 20 MB).
+- Not done, on evidence: slowed audio. Pitch-preserving copies at 0.85x and 0.70x were scored on the development
+  recordings: genuine words transcribed exactly 58/96 (1.0x), 57/96, 50/96; target-vs-variant separation (AUC) 0.917,
+  0.904, 0.895; combining 1.0x with 0.85x did not separate better (0.912), and requiring both to agree removed two
+  Wrongs on real attempts at the cost of two missed mistakes and a second model pass on the phone.
+
+Evaluation (offline replay of the phone's recordings with the same model and scoring code; development = runs A, C,
+R1, R2, R4 and the 8 Dec morning labels; held-out = B, D, R3, R5, not used for any choice; see the delivery report):
+held-out human, v2 -> v3: deliberate/contrast mistakes caught 31/44 -> 34/44, mistakes given Perfect 5/44 -> 3/44,
+real attempts marked Wrong 9/79 -> 11/79. Synthetic (ChatGPT voice) unchanged: 19/20 caught, 2/52 real attempts Wrong.
+
 ## Files
 
 - `src/lib/pronounce.js` the judge · `src/lib/lexicon.js` pronunciations · `src/lib/judgeLegacy.js` frozen old judge

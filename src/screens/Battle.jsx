@@ -4,7 +4,7 @@ import { speakOnce } from '../lib/speech.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
 import { battleApi } from '../lib/ai.js';
 import { Icon } from '../ui.jsx';
-import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS } from '../lib/battle.js';
+import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS, AC_MAX } from '../lib/battle.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import { listenCandidates } from '../lib/pronounce.js';
 import { packWarmUp } from '../lib/speechPack.js';
@@ -218,7 +218,7 @@ export default function Battle({ onClose }) {
     if (prev && t - prev.t < MIN_GAP_MS) t = prev.t + MIN_GAP_MS;
     if (t < 0) return;
     const entry = { t, alts: (alts || []).slice(0, 5).map((a) => String(a).slice(0, 80)), conf: (conf || []).slice(0, 5) };
-    if (Array.isArray(ac) && ac.length) entry.ac = ac.slice(0, 8); // the Sada engine's audio scores: the server replays them too
+    if (Array.isArray(ac) && ac.length) entry.ac = ac.slice(0, AC_MAX); // the Sada engine's audio scores: the server replays them too
     if (typeof snr === 'number') entry.snr = snr;
     log.current = [...log.current, entry];
     persist();

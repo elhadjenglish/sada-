@@ -82,21 +82,24 @@ def ctc_logp(lp, y, blank):
         a = n
     return np.logaddexp(a[S - 1], a[S - 2]) if S > 1 else a[0]
 
+MAX_PIECES = 12
+
 def segmentations(word, vocab, limit=6):
-    """Ways to write '▁'+word with vocabulary pieces (fewest pieces first)."""
-    s = '▁' + word; out = []
+    """Ways to write '▁'+word with vocabulary pieces (fewest pieces first). A phrase's spaces are word starts ('▁')."""
+    s = '▁' + word.replace(' ', '▁'); out = []
     def go(i, acc):
         if len(out) > 200: return
         if i == len(s): out.append(acc); return
         for j in range(len(s), i, -1):
             p = s[i:j]
-            if p in vocab and len(acc) < 6: go(j, acc + [vocab[p]])
+            if p in vocab and len(acc) < MAX_PIECES: go(j, acc + [vocab[p]])
     go(0, [])
     out.sort(key=len)
     return out[:limit]
 
 PUNCT = ['', '.', '?', '!', ',']
-def word_score(m, lp, word):
+def word_score_shortest(m, lp, word):
+    """The 9 Dec 2026 score: only the 6 shortest spellings (kept to compare; see text_score)."""
     seqs = []
     for w in {word, word.capitalize()}:
         for seg in segmentations(w, m.id):
@@ -105,8 +108,70 @@ def word_score(m, lp, word):
     if not seqs: return None
     return float(np.logaddexp.reduce([ctc_logp(lp, y, m.blank) for y in seqs]))
 
+def word_score(m, lp, word):
+    """log P(word or phrase | audio) over every spelling (ParakeetScorer.wordLogProb)."""
+    return text_score(m, lp, word)
+
 def choice(m, lp, words):
     sc = [word_score(m, lp, w) for w in words]
     v = np.array([s if s is not None else -np.inf for s in sc])
     p = np.exp(v - v.max()); p /= p.sum()
     return dict(zip(words, np.round(p, 3).tolist())), dict(zip(words, sc))
+
+
+# ------------------------------------------------------------------ all spellings at once (Sada judge v3)
+def piece_edges(text, vocab):
+    """Every vocabulary piece that spells part of '▁'+text ('▁' also for each space): [(start, end, id)]."""
+    s = '▁' + text.replace(' ', '▁')
+    return s, [(i, j, vocab[s[i:j]]) for i in range(len(s)) for j in range(i + 1, min(len(s), i + 24) + 1) if s[i:j] in vocab]
+
+def graph_logp(lp, text, vocab, blank, end_ids=()):
+    """log P(text | audio) under CTC, summed over EVERY way to write text with the model's pieces (not only the
+    shortest ones), optionally followed by one of end_ids (final punctuation). Exact: a CTC forward pass over the
+    graph of pieces instead of over one piece sequence."""
+    s, edges = piece_edges(text, vocab)
+    L = len(s)
+    # extra edges for an optional final punctuation mark: from L to L+1
+    edges = edges + [(L, L + 1, e) for e in end_ids]
+    ends = {L, L + 1} if end_ids else {L}
+    E = len(edges); N = L + 2
+    if not any(e[0] == 0 for e in edges): return None
+    T = lp.shape[0]
+    NEG = -np.inf
+    start_at = {}
+    for k, (i, j, t) in enumerate(edges): start_at.setdefault(i, []).append(k)
+    # states: E token states, then N blank states (one per position)
+    a_tok = np.full(E, NEG); a_bl = np.full(N, NEG)
+    a_bl[0] = lp[0, blank]
+    for k in start_at.get(0, []): a_tok[k] = lp[0, edges[k][2]]
+    tok_ids = np.array([e[2] for e in edges]); tok_end = np.array([e[1] for e in edges]); tok_start = np.array([e[0] for e in edges])
+    for t in range(1, T):
+        n_tok = np.full(E, NEG); n_bl = np.full(N, NEG)
+        # into blank at position p: stay in blank p, or leave a token that ends at p
+        into_bl = a_bl.copy()
+        for k in range(E):
+            if a_tok[k] > NEG: into_bl[tok_end[k]] = np.logaddexp(into_bl[tok_end[k]], a_tok[k])
+        n_bl = into_bl + lp[t, blank]
+        for k in range(E):
+            v = a_tok[k]                                   # stay on the same token
+            p0 = tok_start[k]
+            v = np.logaddexp(v, a_bl[p0])                  # from the blank before it
+            for q in range(E):                             # straight from a token that ends where this one starts
+                if tok_end[q] == p0 and a_tok[q] > NEG and tok_ids[q] != tok_ids[k]: v = np.logaddexp(v, a_tok[q])
+            n_tok[k] = v + lp[t, tok_ids[k]]
+        a_tok, a_bl = n_tok, n_bl
+    tot = NEG
+    for p in ends:
+        tot = np.logaddexp(tot, a_bl[p]) if p < N else tot
+    for k in range(E):
+        if tok_end[k] in ends: tot = np.logaddexp(tot, a_tok[k])
+    return float(tot)
+
+PUNCT_END = ['.', '?', '!', ',']
+def text_score(m, lp, text):
+    """log P(text | audio): every spelling with the model's pieces, as written or capitalised, with or without one
+    final punctuation mark. Null if it can't be written."""
+    end_ids = tuple(m.id[p] for p in PUNCT_END if p in m.id)
+    vals = [graph_logp(lp, w, m.id, m.blank, end_ids) for w in dict.fromkeys([text, text[:1].upper() + text[1:]])]
+    vals = [v for v in vals if v is not None]
+    return float(np.logaddexp.reduce(vals)) if vals else None

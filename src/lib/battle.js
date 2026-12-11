@@ -8,6 +8,9 @@ import { STARTER, judge, wrongPenalty } from './rush.js';
 
 export const DUEL_WORDS = 30;
 export const GRACE_MS = 1500;        // a word can still be said this long after it lands (slow recogniser)
+// Audio scores kept per utterance: up to 6 words on screen x 8 candidates (target, twin, contrast words, accent
+// variants) each. The phone logs them all and the server replays exactly what it logged.
+export const AC_MAX = 48;
 export const MIN_GAP_MS = 250;       // two utterances closer than this are impossible -> rejected
 export const MAX_LOG = 200;
 export const WRONG_PENALTY = 30; // the first wrong answer on a word; then 15, then 5 (wrongPenalty in rush.js)
@@ -67,7 +70,7 @@ export function logProblem(log, nowT = Infinity, tolerance = 3000) {
     if (!Array.isArray(u.alts) || u.alts.length > 5 || u.alts.some((a) => typeof a !== 'string' || a.length > 80)) return 'bad words';
     if (u.conf != null && (!Array.isArray(u.conf) || u.conf.length > 5 || u.conf.some((c) => typeof c !== 'number'))) return 'bad confidence';
     if (u.snr != null && (typeof u.snr !== 'number' || !Number.isFinite(u.snr))) return 'bad noise level';
-    if (u.ac != null && (!Array.isArray(u.ac) || u.ac.length > 8 || u.ac.some((x) => !x || typeof x.w !== 'string' || x.w.length > 40 || (typeof x.p !== 'number' && typeof x.s !== 'number')
+    if (u.ac != null && (!Array.isArray(u.ac) || u.ac.length > AC_MAX || u.ac.some((x) => !x || typeof x.w !== 'string' || x.w.length > 80 || (typeof x.p !== 'number' && typeof x.s !== 'number')
       || (x.ll != null && (typeof x.ll !== 'number' || !Number.isFinite(x.ll)))))) return 'bad audio scores';
   }
   return null;
@@ -81,9 +84,9 @@ export const cleanLog = (log) => (Array.isArray(log) ? log : []).slice(0, MAX_LO
   ...(Number.isFinite(Number(u?.snr)) && u?.snr != null ? { snr: Math.max(-20, Math.min(80, Math.round(Number(u.snr)))) } : {}),
   // audio scores from the Sada speech engine (optional): part of the log, so the server replays the same verdict
   // only { w, p } raw audio scores are kept: { w, s } entries from older apps carried no word-specific evidence
-  ...(Array.isArray(u?.ac) && u.ac.some((x) => x && typeof x.p === 'number') ? { ac: u.ac.slice(0, 8).filter((x) => x && typeof x.w === 'string' && typeof x.p === 'number' && Number.isFinite(x.p))
+  ...(Array.isArray(u?.ac) && u.ac.some((x) => x && typeof x.p === 'number') ? { ac: u.ac.slice(0, AC_MAX).filter((x) => x && typeof x.w === 'string' && typeof x.p === 'number' && Number.isFinite(x.p))
     // ll: the word's log-likelihood (the judge compares it between words); kept so the server judges what the phone did
-    .map((x) => ({ w: String(x.w).slice(0, 40), p: Math.max(-1, Math.min(1, Math.round(Number(x.p) * 1000) / 1000)),
+    .map((x) => ({ w: String(x.w).slice(0, 80), p: Math.max(-1, Math.min(1, Math.round(Number(x.p) * 1000) / 1000)),
       ...(typeof x.ll === 'number' && Number.isFinite(x.ll) ? { ll: Math.max(-100000, Math.min(0, Math.round(x.ll * 100) / 100)) } : {}) })) } : {}),
 }));
 

@@ -19,7 +19,7 @@ import java.util.zip.ZipOutputStream
  * which attempt a WAV belongs to. Recordings from before this format have no .jsonl and are exported as "missing".
  * No Android or org.json classes here, so it is unit-tested on the build machine.
  */
-class RecordingStore(private val dir: File, private val max: Int = 120, private val clock: () -> Long = { System.currentTimeMillis() }) {
+class RecordingStore(private val dir: File, private val max: Int = 500, private val clock: () -> Long = { System.currentTimeMillis() }) {
     private val lock = Any()
     private var lastStamp = 0L
 

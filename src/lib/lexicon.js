@@ -328,15 +328,180 @@ vat V AE T
 wetter W EH T ER
 `;
 
+// Homophones and letter names a recogniser may write for a correctly said word ("T" for tea, "too" for two, "write"
+// for right). Hand-checked like the rest; added only where the main list has no entry, so they never change one.
+const HOMOPHONES = `
+to T UW|T AH
+too T UW
+two T UW
+sea S IY
+c S IY
+bye B AY
+right R AY T
+write R AY T
+rite R AY T
+tee T IY
+pea P IY
+pee P IY
+p P IY
+bee B IY
+be B IY
+b B IY
+u Y UW
+ewe Y UW
+why W AY
+y W AY
+eye AY
+aye AY
+r AA R
+oh OW
+o OW
+owe OW
+cue K Y UW
+queue K Y UW
+q K Y UW
+know N OW
+no N OW
+hear HH IH R
+here HH IH R
+there DH EH R
+their DH EH R
+they're DH EH R
+for F AO R|F ER
+four F AO R
+fore F AO R
+one W AH N
+won W AH N
+eight EY T
+ate EY T
+son S AH N
+sun S AH N
+flower F L AW ER
+flour F L AW ER
+wait W EY T
+weight W EY T
+meet M IY T
+meat M IY T
+week W IY K
+weak W IY K
+road R OW D
+rode R OW D
+male M EY L
+mail M EY L
+sail S EY L
+sale S EY L
+tail T EY L
+tale T EY L
+pair P EH R
+pear P EH R
+pare P EH R
+dear D IH R
+deer D IH R
+hole HH OW L
+whole HH OW L
+hour AW ER|AW R
+our AW ER|AW R
+night N AY T
+knight N AY T
+new N UW
+knew N UW
+not N AA T
+knot N AA T
+plain P L EY N
+plane P L EY N
+rain R EY N
+reign R EY N
+read R IY D|R EH D
+reed R IY D
+red R EH D
+so S OW
+sew S OW
+some S AH M
+sum S AH M
+steal S T IY L
+steel S T IY L
+which W IH CH
+witch W IH CH
+wood W UH D
+would W UH D
+blue B L UW
+blew B L UW
+peace P IY S
+piece P IY S
+berry B EH R IY
+bury B EH R IY
+high HH AY
+hi HH AY
+allowed AH L AW D
+aloud AH L AW D
+fair F EH R
+fare F EH R
+feet F IY T
+feat F IY T
+hair HH EH R
+hare HH EH R
+heal HH IY L
+heel HH IY L
+made M EY D
+maid M EY D
+seen S IY N
+scene S IY N
+ant AE N T
+aunt AE N T|AO N T
+cell S EH L
+sell S EH L
+cent S EH N T
+sent S EH N T
+scent S EH N T
+die D AY
+dye D AY
+due D UW
+dew D UW
+great G R EY T
+grate G R EY T
+in IH N
+inn IH N
+knows N OW Z
+nose N OW Z
+pause P AO Z
+paws P AO Z
+pour P AO R
+poor P UH R|P AO R
+role R OW L
+roll R OW L
+root R UW T
+route R UW T|R AW T
+sight S AY T
+site S AY T
+cite S AY T
+stair S T EH R
+stare S T EH R
+tied T AY D
+tide T AY D
+toe T OW
+tow T OW
+way W EY
+weigh W EY
+wear W EH R
+where W EH R
+we W IY
+wee W IY
+`;
+
 export const LEXICON = (() => {
   const m = new Map();
-  for (const line of RAW.split('\n')) {
-    const s = line.trim();
-    if (!s) continue;
-    const i = s.indexOf(' ');
-    const w = s.slice(0, i);
-    m.set(w, s.slice(i + 1).split('|').map((p) => p.trim().split(/\s+/)));
-  }
+  const load = (text, keep) => {
+    for (const line of text.split('\n')) {
+      const s = line.trim();
+      if (!s) continue;
+      const i = s.indexOf(' ');
+      const w = s.slice(0, i);
+      if (keep && m.has(w)) continue; // homophones never replace a main entry
+      m.set(w, s.slice(i + 1).split('|').map((p) => p.trim().split(/\s+/)));
+    }
+  };
+  load(RAW, false);
+  load(HOMOPHONES, true);
   return m;
 })();
 

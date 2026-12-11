@@ -218,6 +218,11 @@ function distinctGuesses(alts) {
 //   CREDIT_GAP     3   (20x)   garbled text ("Cp.", "Thankink.") but the target is within this of what was heard and
 //                              wins its pairs: Close.
 // Anything in between is "not sure": a recognition doubt never becomes a Wrong.
+// Judge v3 (11 Dec 2026) keeps these cut-offs unchanged. What changed is WHAT is compared: the practised pair words now
+// include the target's accent variants (accentVariants, below: "fife", "shib", "tink", "i'm broud of you"), phrases are
+// scored whole, and the engine's word score sums over every way to write a word (see ParakeetScorer.wordLogProb).
+// On the development recordings the target-vs-variant margin separated real attempts from deliberate mistakes with an
+// AUC of 0.92 at these same cut-offs; slowed copies of the audio (0.85x, 0.70x) separated them no better (0.90, 0.90).
 export const AUDIO = { PERFECT_MARGIN: 4.6, WRONG_MARGIN: 3.9, WORD_GAP: 6, NEAR_GAP: 2.5, CREDIT_GAP: 3 };
 // Contrasts the audio may decide. V/F was left out on synthetic speech (near chance there); on real recordings the
 // pair margin separated van/fan and view/few as cleanly as p/b (development runs), so it is in.
@@ -245,7 +250,7 @@ export function audioDelta(ac, a, b) {
 /** The target's practised pair words (twins on screen, one-sound contrasts) that the engine scored. */
 function pairWordsOf(ac, target, rivalWords = []) {
   const t = words(target).join(' ');
-  const want = new Set([...rivalWords.map((w) => words(w).join(' ')), ...contrastWords(target)]);
+  const want = new Set([...rivalWords, ...contrastWords(target), ...accentVariants(target)].map((w) => words(w).join(' ')));
   return [...want].filter((w) => w && w !== t && acEntry(ac, w) && audioUsable(target, w));
 }
 /** The smallest pair margin of [target] (the closest practised pair word), or null. */
@@ -295,18 +300,71 @@ export function contrastWords(word) {
   return [...out];
 }
 
+// Accent variants: how an Arabic-speaking learner typically mispronounces a word, WRITTEN so the engine can score it
+// ("five" -> "fife", "ship" -> "shib", "think" -> "tink"/"sink", "I'm proud of you" -> "I'm broud of you"). Arabic has
+// no /p/ and no /v/, and many dialects say /t/ or /s/ for "th" and /d/ or /z/ for the voiced "th". The variants are
+// chosen BEFORE listening (from the target alone), so comparing the target with them is a fair forced choice decided
+// by the sounds, like the practised pair words. Most are not real words: that is the point, the recogniser's text turns
+// "fife" back into "five", the audio scores don't. Only the letters that really spell the sound are changed: the
+// number of letter groups must match the number of those sounds in the target's pronunciation ("psychology" has a
+// silent p, "phone" has no p), otherwise that sound is left alone.
+const ACCENT = [
+  { ph: ['P'], re: /p+(?!h)/g, to: ['b'] },
+  { ph: ['V'], re: /v+/g, to: ['f'] },
+  { ph: ['TH', 'DH'], re: /th/g, to: { TH: ['t', 's'], DH: ['d', 'z'] } },
+];
+const FUNCTION_WORDS = new Set(['a', 'an', 'the', 'of', 'to', 'i', "i'm", 'am', 'is', 'it', 'you', 'do', 'not', "don't", 'and', 'or', 'in', 'on', 'at', 'my', 'your', 'this', 'that', 'there', 'they', 'with', 'for', 'be']);
+const MAX_VARIANTS = 6;
+function wordVariants(w) {
+  const pron = pronounce(w);
+  if (!pron.known || !/^[a-z']+$/.test(w)) return []; // only words whose sounds are known for sure
+  const p = pron.prons[0];
+  const out = [];
+  for (const rule of ACCENT) {
+    const sounds = p.filter((ph) => rule.ph.includes(ph));
+    const spots = [...w.matchAll(rule.re)];
+    if (!sounds.length || spots.length !== sounds.length) continue;
+    const alts = spots.map((m, i) => (Array.isArray(rule.to) ? rule.to : rule.to[sounds[i]] || []));
+    const swap = (pick) => { // pick: index -> replacement or null
+      let s = ''; let at = 0;
+      spots.forEach((m, i) => { s += w.slice(at, m.index) + (pick(i) ?? m[0]); at = m.index + m[0].length; });
+      return s + w.slice(at);
+    };
+    // each spot on its own, then every spot at once (learners usually swap the sound throughout the word)
+    spots.forEach((m, i) => alts[i].forEach((a) => out.push(swap((j) => (j === i ? a : null)))));
+    if (spots.length > 1) alts[0].forEach((a, k) => out.push(swap((j) => alts[j][Math.min(k, alts[j].length - 1)])));
+  }
+  const same = (v) => pronounce(v).known && pronounce(v).prons.some((q) => q.join(' ') === p.join(' ')); // a homophone is no mistake
+  return [...new Set(out)].filter((v) => v !== w && v !== `${w}s` && !same(v));
+}
+export function accentVariants(target) {
+  const ws = norm(target).split(' ').filter(Boolean); // contractions kept as written: "i'm broud of you"
+  if (!ws.length) return [];
+  if (ws.length === 1) return wordVariants(ws[0]).slice(0, MAX_VARIANTS);
+  // a phrase: the same phrase with one content word mispronounced ("a biece of cake")
+  const out = [];
+  ws.forEach((w, i) => { if (!FUNCTION_WORDS.has(w)) wordVariants(w).forEach((v) => out.push([...ws.slice(0, i), v, ...ws.slice(i + 1)].join(' '))); });
+  return out.slice(0, MAX_VARIANTS);
+}
+/** The written form the engine scores for a target: the phrase as said (contractions kept: "i'm proud of you"). */
+const spoken = (w) => norm(w);
+
 /**
- * What the Sada engine should be ready to score while the learner speaks: one group per single-word target,
- * [target, its twin on screen, its contrast words]. Groups with nothing to compare are left out.
+ * What the Sada engine should be ready to score while the learner speaks: one group per target, [target, its twin on
+ * screen, its contrast words, its accent variants]. Phrases are scored whole. Groups with nothing to compare are left
+ * out. At most 6 groups of 8.
  */
+export const GROUP_MAX = 8;
 export function listenCandidates(targets, rivals = []) {
   const groups = [];
   for (const t of targets) {
-    if (words(t.word).length !== 1) continue;
-    const g = new Set([words(t.word)[0]]);
+    const n = words(t.word).length;
+    if (!n) continue;
+    const g = new Set([n === 1 ? words(t.word)[0] : spoken(t.word)]);
     rivals.filter((d) => d.of === t.id).forEach((d) => { if (words(d.word).length === 1) g.add(words(d.word)[0]); });
     contrastWords(t.word).forEach((w) => g.add(w));
-    if (g.size > 1) groups.push([...g].slice(0, 4));
+    accentVariants(t.word).forEach((w) => g.add(w));
+    if (g.size > 1) groups.push([...g].slice(0, GROUP_MAX));
   }
   return groups.slice(0, 6);
 }

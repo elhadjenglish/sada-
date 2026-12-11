@@ -58,6 +58,39 @@ class ParakeetScorerTest {
         assertTrue(got[0].second > 0.99)
     }
 
+    @Test fun wordsAndPhrasesOverEverySpellingMatchTheReference() {
+        // golden "graph": Python text_score (every spelling with the model's pieces) on the same model output
+        @Suppress("UNCHECKED_CAST") val want = golden["graph"] as Map<String, Any?>
+        val lp = logprobs()
+        for ((w, v) in want) assertEquals(w, num(v), scorer.wordLogProb(lp, w)!!, 0.01)
+    }
+
+    @Test fun everySpellingIsTheSumOverAllPieceSequences() {
+        // brute force: enumerate every way to write the text with the pieces, sum their CTC probabilities
+        val lp = logprobs()
+        val id = HashMap<String, Int>().also { m -> tokens.forEachIndexed { i, t -> m.putIfAbsent(t, i) } }
+        for (text in listOf("tree", "Tree", "a tree")) {
+            val s = "▁" + text.replace(' ', '▁')
+            val all = ArrayList<IntArray>()
+            fun go(i: Int, acc: List<Int>) {
+                if (i == s.length) { all.add(acc.toIntArray()); return }
+                for (j in i + 1..s.length) id[s.substring(i, j)]?.let { go(j, acc + it) }
+            }
+            go(0, emptyList())
+            val ends = listOf(".", "?", "!", ",").mapNotNull { id[it] }
+            var sum = Double.NEGATIVE_INFINITY
+            fun add(v: Double) { sum = if (sum == Double.NEGATIVE_INFINITY) v else maxOf(sum, v) + Math.log1p(Math.exp(-Math.abs(sum - v))) }
+            for (y in all) { add(scorer.ctcLogProb(lp, y)); for (e in ends) add(scorer.ctcLogProb(lp, y + e)) }
+            assertEquals(text, sum, scorer.graphLogProb(lp, text)!!, 1e-6)
+        }
+    }
+
+    @Test fun aPhraseIsScoredWholeAndItsSpacesAreWordStarts() {
+        val lp = logprobs()
+        assertTrue(scorer.wordLogProb(lp, "a tree") != null)
+        assertTrue(scorer.wordLogProb(lp, "tree")!! > scorer.wordLogProb(lp, "a tree")!!) // the clip says "tree" only
+    }
+
     @Test fun ctcOfAnImpossibleSequenceIsVeryUnlikely() {
         val lp = logprobs()
         val longY = IntArray(lp.size + 5) { 100 + it }

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { evaluate, audioProb, audioDelta, contrastWords, listenCandidates, NOISY_SNR } from '../src/lib/pronounce.js';
 import { judge, unclearText } from '../src/lib/rush.js';
 import { judgeStage } from '../src/lib/worlds.js';
-import { replayDuel, cleanLog, logProblem, duelSchedule } from '../src/lib/battle.js';
+import { replayDuel, cleanLog, logProblem, duelSchedule, AC_MAX } from '../src/lib/battle.js';
 import { metrics, CHECK_ITEMS, judgeAttempt, median } from '../src/lib/speechCheck.js';
 import { rushWords } from '../scripts/rush-keywords.mjs';
 
@@ -168,7 +168,8 @@ test('Duel log: audio scores and noise level are kept, cleaned and checked', () 
   assert.deepEqual(cleanLog([{ t: 1, alts: ['x'], ac: [{ w: 'pen', s: 0.92 }, { w: 'ben', s: 0.92 }] }]), [{ t: 1, alts: ['x'], conf: [] }]);
   assert.deepEqual(cleanLog([{ t: 1, alts: ['x'] }]), [{ t: 1, alts: ['x'], conf: [] }]); // older phones: unchanged
   assert.equal(logProblem([{ t: 1, alts: ['x'], ac: 'nope' }], 1e9), 'bad audio scores');
-  assert.equal(logProblem([{ t: 1, alts: ['x'], ac: Array(9).fill({ w: 'a', s: 1 }) }], 1e9), 'bad audio scores');
+  assert.equal(logProblem([{ t: 1, alts: ['x'], ac: Array(AC_MAX + 1).fill({ w: 'a', s: 1 }) }], 1e9), 'bad audio scores');
+  assert.equal(logProblem([{ t: 1, alts: ['x'], ac: Array(AC_MAX).fill({ w: 'a', p: 0.1 }) }], 1e9), null); // every candidate of 6 words on screen
   assert.equal(logProblem([{ t: 1, alts: ['x'], snr: 'loud' }], 1e9), 'bad noise level');
   assert.equal(logProblem([{ t: 1, alts: ['x'], ac: [{ w: 'pen', p: 0.2 }], snr: 9 }], 1e9), null);
   assert.equal(logProblem([{ t: 1, alts: ['x'], ac: [{ w: 'pen', s: 0.2 }] }], 1e9), null); // older phones still accepted

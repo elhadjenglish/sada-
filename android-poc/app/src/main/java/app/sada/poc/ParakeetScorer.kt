@@ -183,17 +183,59 @@ class ParakeetScorer(tokens: List<String>) {
         val m = max(x, y); return m + ln(exp(x - m) + exp(y - m))
     }
 
-    /** log P(word | audio), over its spellings, capitalisation and final punctuation. Null if it can't be written. */
+    /**
+     * log P(word | audio): EVERY way to write it with the model's pieces (not only the shortest ones), as written or
+     * capitalised, with or without one final punctuation mark. A word or a whole phrase ("i'm proud of you": each
+     * space is a word start). Null if it can't be written.
+     *
+     * Summing over every spelling matters: the old sum over the 6 shortest spellings could miss the one the model
+     * actually uses ("proud" is written "▁p rou d", not "▁pro ud"), which made a near spelling ("broud", whose
+     * short spellings include "▁b rou d") look like a far better fit. For single words both give the same numbers.
+     */
     fun wordLogProb(lp: Array<FloatArray>, word: String): Double? {
         var acc = Double.NEGATIVE_INFINITY
         var any = false
         for (w in linkedSetOf(word, word.replaceFirstChar { it.uppercaseChar() })) {
-            for (seg in segmentations(w)) for (p in PUNCT) {
-                val y = if (p.isEmpty()) seg else (id[p]?.let { seg + it } ?: continue)
-                acc = logAdd(acc, ctcLogProb(lp, y)); any = true
-            }
+            val v = graphLogProb(lp, w) ?: continue
+            acc = logAdd(acc, v); any = true
         }
         return if (any) acc else null
+    }
+
+    private val maxPiece = tokens.maxOf { it.length }
+    private val endMarks = PUNCT.filter { it.isNotEmpty() }.mapNotNull { id[it] }
+
+    /** CTC forward pass over the graph of every piece spelling of "▁"+text, plus an optional final punctuation mark. */
+    fun graphLogProb(lp: Array<FloatArray>, text: String): Double? {
+        if (lp.isEmpty()) return null
+        val s = "▁" + text.replace(' ', '▁')
+        val len = s.length
+        val es = ArrayList<IntArray>()
+        for (i in 0 until len) for (j in i + 1..minOf(len, i + maxPiece)) id[s.substring(i, j)]?.let { es.add(intArrayOf(i, j, it)) }
+        if (es.none { it[0] == 0 }) return null
+        for (e in endMarks) es.add(intArrayOf(len, len + 1, e))
+        val n = es.size
+        val tok = IntArray(n) { es[it][2] }; val st = IntArray(n) { es[it][0] }; val en = IntArray(n) { es[it][1] }
+        val pred = Array(n) { k -> (0 until n).filter { q -> en[q] == st[k] && tok[q] != tok[k] }.toIntArray() }
+        val neg = Double.NEGATIVE_INFINITY
+        var aT = DoubleArray(n) { if (st[it] == 0) lp[0][tok[it]].toDouble() else neg } // on a piece
+        var aB = DoubleArray(len + 2) { neg }.also { it[0] = lp[0][blank].toDouble() }  // on a blank after position p
+        for (t in 1 until lp.size) {
+            val row = lp[t]
+            val into = aB.copyOf()
+            for (k in 0 until n) if (aT[k] != neg) into[en[k]] = logAdd(into[en[k]], aT[k])
+            val nB = DoubleArray(len + 2) { into[it] + row[blank] }
+            val nT = DoubleArray(n)
+            for (k in 0 until n) {
+                var v = logAdd(aT[k], aB[st[k]])
+                for (q in pred[k]) v = logAdd(v, aT[q])
+                nT[k] = v + row[tok[k]]
+            }
+            aT = nT; aB = nB
+        }
+        var tot = logAdd(aB[len], aB[len + 1])
+        for (k in 0 until n) if (en[k] == len || en[k] == len + 1) tot = logAdd(tot, aT[k])
+        return if (tot == neg) null else tot
     }
 
     /** Raw relative score of each word among [words] for this audio (softmax of their log-probabilities; not calibrated); -1 if unscorable. */

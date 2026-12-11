@@ -192,7 +192,8 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         val out = ArrayList<List<String>>()
         for (i in 0 until minOf(a.length(), 6)) {
             val g = a.optJSONArray(i) ?: continue
-            val words = (0 until minOf(g.length(), 4)).map { RushEngine.norm(g.optString(it)) }.filter { it.isNotEmpty() && !it.contains(' ') }
+            // up to 8 per group (target, twin, contrast words, accent variants); a phrase is scored whole
+            val words = (0 until minOf(g.length(), 8)).map { RushEngine.norm(g.optString(it)) }.filter { it.isNotEmpty() && it.length <= 60 }
             if (words.size >= 2) out.add(words)
         }
         return out
