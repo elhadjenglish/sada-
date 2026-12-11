@@ -209,10 +209,13 @@ function distinctGuesses(alts) {
 //                              takes scored +3.1..+3.4 for "three" (the model leans to "three"), real "three" +8.2..+8.6.
 //   WRONG_MARGIN   3.9 (50x)   a pair word chosen before listening beats the target by this much: a real contrast
 //                              mistake (the same 0.98 two-word level as before, now never inflated by the written word).
-//   WORD_GAP       6   (400x)  another word explains the recording this much better: Wrong. On development data the
-//                              target's recognition slips reached -3.6 ("Think." for thank) and clear other words
-//                              started at -6.0 ("Ben." for pin with no puff of air; "sheep" -6.4, "then" for van -10..-11,
-//                              "fun" -16.3); 6 is the cautious end of that gap, because a Wrong needs the strongest case.
+//   WORD_GAP       6   (400x)  another word explains the recording this much better. Until 11 Dec 2026 this was a
+//                              Wrong; it no longer is (Judge v3.1). On real attempts at the lesson word the recogniser
+//                              kept preferring the same wrong words by more than this ("Then" for van, "Tall"/"Cool"
+//                              for pull, "Visible" for vegetable): 8 of 81 correct attempts on 11 Dec and 10 of 81 on
+//                              9 Dec were marked Wrong, most of them this way. A word the recogniser came up with by
+//                              itself now gives Unclear; a Wrong needs a pair word chosen before listening. The gap is
+//                              still used to check that such a pair word is a fair reading of the recording.
 //   NEAR_GAP       2.5 (12x)   a real near word ("vain" for van -3.0) explains it this much better: not credited as
 //                              Close ("Pool." for pull -0.8..-1.9 and "Pan." for pen -1.3 still are).
 //   CREDIT_GAP     3   (20x)   garbled text ("Cp.", "Thankink.") but the target is within this of what was heard and
@@ -452,7 +455,7 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
   if (hits.length) return { outcome: 'hit', hits, heard };
   if (disagree) return { outcome: 'unclear', reason: 'disagree', hits: [], heard, aim: disagree.id };
   if (nearDoubt) {
-    if (nearDoubt.g <= -AUDIO.WORD_GAP) return { outcome: 'wrong', hits: [], heard, aim: nearDoubt.t.id, by: 'audio-word' };
+    // even far apart, another word that was NOT chosen before listening is never a Wrong (see WORD_GAP)
     return { outcome: 'unclear', reason: 'near-unsure', hits: [], heard, aim: nearDoubt.t.id };
   }
 
@@ -500,18 +503,15 @@ function evaluateText(targets, alts, conf = [], opts = {}) {
     return { outcome: 'unclear', reason: 'unsure', hits: [], heard, aim: t.id, contrast: near.m[0].contrasts[0] };
   }
 
-  // the engine's audio scores, whatever it wrote: a practised pair word that clearly beat the target (and is itself a
-  // fair reading of the recording), or another word that explains the recording far better than the target
+  // the engine's audio scores, whatever it wrote: a practised pair word (twin, contrast word or accent variant, all
+  // chosen before listening) that clearly beat the target and is itself a fair reading of the recording. A word the
+  // recogniser came up with by itself is never enough for a Wrong (see WORD_GAP).
   function audioVerdict(t, word) {
     const w = word || heardWord;
     const { margin, by } = pairMargin(ac, t.word, rivalWordsOf(t));
     if (margin !== null && margin <= -AUDIO.WRONG_MARGIN) {
       const fair = !w || audioDelta(ac, by, w) === null || audioDelta(ac, by, w) > -AUDIO.WORD_GAP;
       if (fair) return { outcome: 'wrong', hits: [], heard, aim: t.id, contrast: contrastOf(t.word, by), by: 'audio-pair', heardAs: by };
-    }
-    if (w && wordLike(w)) {
-      const g = audioDelta(ac, t.word, w);
-      if (g !== null && g <= -AUDIO.WORD_GAP) return { outcome: 'wrong', hits: [], heard, aim: t.id, contrast: contrastOf(t.word, w), by: 'audio-word', heardAs: w };
     }
     return null;
   }

@@ -308,6 +308,28 @@ R1, R2, R4 and the 8 Dec morning labels; held-out = B, D, R3, R5, not used for a
 held-out human, v2 -> v3: deliberate/contrast mistakes caught 31/44 -> 34/44, mistakes given Perfect 5/44 -> 3/44,
 real attempts marked Wrong 9/79 -> 11/79. Synthetic (ChatGPT voice) unchanged: 19/20 caught, 2/52 real attempts Wrong.
 
+## Judge v3.1 (11 Dec 2026): the recogniser's own word never decides a Wrong
+
+On 11 Dec the speaker said every lesson word correctly (3 runs, 81 attempts) and 8 were Wrong. Five of them came from
+one rule: another word "explains the recording far better" ("Then" for van, "Tall."/"Cool." for pull, "Visible." for
+vegetable). Measurements on the WAVs found no mispronunciation behind them (pull had a normal English puff of air,
+the th of think/thick was as quiet as a real th, far from the speaker's s). That word is the recogniser's own best
+guess, so it beats the target by construction. v3.1 gives Unclear there; a Wrong now needs a pair word chosen before
+listening (the twin, a contrast word or an accent variant) that clearly beats the target and is a fair reading.
+
+Measured (v3 -> v3.1; nothing was tuned, the rule was removed):
+- 11 Dec, 3 runs (phone evidence): correct lesson words Wrong 8/81 -> 3/81; rival words told apart 27/30 -> 23/30,
+  none accepted as the lesson word.
+- 11 Dec, 2 airplane-mode runs (not looked at before the change): Wrong 3/54 -> 0/54; rivals 17/20 -> 14/20.
+- Held-out runs B, D, R3, R5 (offline replay): Wrong on real attempts 9/79 -> 5/79; mistakes caught 31/44 -> 24/44;
+  mistakes given Perfect 5/44 -> 3/44.
+- ChatGPT voice (synthetic): Wrong 2/52 -> 0/52; mistakes caught 19/20 -> 16/20.
+The cost: a rival or mistake that the recogniser writes as some unrelated word ("Bom." for bull, "Truly." for tree,
+"banana") is now Unclear instead of Wrong. It is never accepted as the lesson word.
+
+The phone's own recogniser (SpeechRecognizer) on this phone works only online: in airplane mode all 37 takes ended
+with error 13 (no offline English pack) or 2 (network). Its good 11 Dec results came with the internet on.
+
 ## Files
 
 - `src/lib/pronounce.js` the judge · `src/lib/lexicon.js` pronunciations · `src/lib/judgeLegacy.js` frozen old judge

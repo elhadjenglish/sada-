@@ -78,3 +78,17 @@ test('Duel: logs with every candidate replay the same on the phone and the serve
   assert.deepEqual(a.score, b.score);
   assert.equal(cleanLog(log)[0].ac.length, 31); // nothing cut
 });
+
+test('Judge v3.1: correct lesson words the recogniser keeps mishearing are not sure, never Wrong (11 Dec 2026)', () => {
+  // real phone evidence of correct attempts: pull "Tall." (r1797008688627), van "Then" (r1797009121054),
+  // vegetable "Visible." (r1797009357986)
+  const tall = judgeAttempt(item(1), { alts: ['Tall.'], ac: [{ w: 'pull', p: 0, ll: -9.03 }, { w: 'bull', p: 0, ll: -11.15 }, { w: 'tall', p: 1, ll: -0.33 }] });
+  const then = judgeAttempt(item(9), { alts: ['Then'], ac: [{ w: 'van', p: 0, ll: -10.66 }, { w: 'fan', p: 0, ll: -14.72 }, { w: 'then', p: 1, ll: -0.26 }] });
+  const visible = judgeAttempt(item(34), { alts: ['Visible.'], ac: [{ w: 'vegetable', p: 0, ll: -20.22 }, { w: 'fegetable', p: 0, ll: -28.43 }, { w: 'visible', p: 1, ll: -0.25 }] });
+  for (const r of [tall, then, visible]) assert.equal(r.now, 'unclear');
+  // the rival words said on the same day are still told apart from the lesson word: back (r1797008215864),
+  // sick (r1797009225772), bin written "Ben." (r1797008740697: bin, chosen before listening, beats pin by 8.6)
+  assert.equal(judgeAttempt(item(4), { alts: ['Back.'], ac: [{ w: 'pack', p: 0, ll: -8.77 }, { w: 'back', p: 1, ll: -0.18 }] }).now, 'wrong');
+  assert.equal(judgeAttempt(item(20), { alts: ['Sick.'], ac: [{ w: 'thick', p: 0, ll: -9.48 }, { w: 'sick', p: 1, ll: -0.04 }, { w: 'tick', p: 0, ll: -9.96 }] }).now, 'wrong');
+  assert.equal(judgeAttempt(item(6), { alts: ['Ben.'], ac: [{ w: 'pin', p: 0, ll: -12.01 }, { w: 'bin', p: 0.035, ll: -3.44 }, { w: 'ben', p: 0.965, ll: -0.11 }] }).now, 'wrong');
+});

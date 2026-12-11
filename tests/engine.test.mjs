@@ -46,24 +46,27 @@ test('regression: "tree" written as "Three." is never Perfect (real takes r17967
   assert.equal(evaluate(T('three'), ['Three.'], [0.9], R('tree')).hits[0].grade, 'perfect');
 });
 
-test('circular evidence: a word the engine picked itself needs a far larger gap than a pair chosen in advance', () => {
+test('circular evidence: a word the engine picked itself is never a Wrong; a pair chosen in advance can be', () => {
   // "Den" is not one of pen's pair words (those were chosen before listening: [pen, ben]); it is the engine's own best
-  // guess, so beating the target is what it does by construction. 150x (gap 5) is not a Wrong; 600x (6.5) is
+  // guess, so beating the target is what it does by construction. Judge v3.1 (11 Dec 2026): not sure, however far
   const den = (g) => evaluate(T('pen'), ['Den.'], [], { acoustic: L({ pen: -10 - g, ben: -10 - g + 0.5, den: -10 }) });
   assert.equal(den(5).outcome, 'unclear');
-  assert.equal(den(6.5).outcome, 'wrong'); assert.equal(den(6.5).by, 'audio-word');
+  assert.equal(den(6.5).outcome, 'unclear');
+  assert.equal(den(30).outcome, 'unclear');
   // a pair word chosen in advance needs 50x, whatever the engine wrote ("Ben." for pin, bin was never written)
   assert.equal(evaluate(T('pin'), ['Ben.'], [], { ...R('bin'), acoustic: L({ pin: -14.1, bin: -10.2, ben: -10 }) }).by, 'audio-pair');
   // the same in a share-only log from an older app: "ben" written with a 0.99 share was a Wrong before, now not sure
   assert.equal(evaluate(T('pin'), ['Ben.'], [], { ...R('bin'), acoustic: [{ w: 'pin', p: 0.004 }, { w: 'bin', p: 0.006 }, { w: 'ben', p: 0.99 }] }).outcome, 'unclear');
 });
 
-test('van written "Then" (A r1796749059538, C r1796755708478): Wrong, because "then" explains it 20 000x better', () => {
-  // two recognisers heard "then" (19:54 run); van still beats fan (+4.8): the v/f contrast is fine, the word is not
+test('van written "Then": not sure, never Wrong (correct attempts on 9 and 11 Dec were heard as "then" again and again)', () => {
+  // van still beats its pair fan (+4.8): the v/f contrast is fine; "then" is the recogniser's own word, not a pair word
   for (const g of [11.0, 9.9]) {
     const r = evaluate(T('van'), ['Then'], [], { ...R('fan'), acoustic: L({ van: -10 - g, fan: -14.8 - g, then: -10 }) });
-    assert.equal(r.outcome, 'wrong'); assert.equal(r.by, 'audio-word'); assert.equal(r.contrast, 'th');
+    assert.equal(r.outcome, 'unclear');
   }
+  // ... but the pair word fan clearly beating van is still a Wrong
+  assert.equal(evaluate(T('van'), ['Fan.'], [], { ...R('fan'), acoustic: L({ van: -16, fan: -10 }) }).outcome, 'wrong');
 });
 
 test('pin written "Ben" (r1796749035219): Wrong for p/b: pin loses to bin by 4.0 though "bin" was never written', () => {
@@ -73,14 +76,14 @@ test('pin written "Ben" (r1796749035219): Wrong for p/b: pin loses to bin by 4.0
   assert.equal(evaluate(T('pack'), ['Beck.'], [], { ...R('back'), acoustic: L({ pack: -12.3, back: -11, beck: -10 }) }).outcome, 'unclear');
 });
 
-test('a twin said and written as a non-word is caught by its pair ("Bom." for bull r1796749019692, "Pew." for few)', () => {
-  const bull = evaluate(T('pull'), ['Bom.'], [], { ...R('bull'), acoustic: L({ pull: -25.8, bull: -17.8, bom: -10 }) });
-  assert.equal(bull.outcome, 'wrong');
+test('a twin written as a non-word is caught by its pair when the pair is a fair reading ("Pew." for few)', () => {
   const few = evaluate(T('view'), ['Pew.'], [], { ...R('few'), acoustic: L({ view: -20.3, few: -10.4, pew: -10 }) });
   assert.equal(few.outcome, 'wrong'); assert.equal(few.contrast, 'v/f'); // v/f is judged by the audio now
-  // an unrelated word: named as what was heard, not as the pair word (banana for pen, r1796749214649)
-  const ban = evaluate(T('pen'), ['Banana'], [], { acoustic: L({ pen: -37, ben: -28.2, banana: -10 }) });
-  assert.equal(ban.outcome, 'wrong'); assert.equal(ban.by, 'audio-word'); assert.equal(ban.heardAs, 'banana');
+  // "Bom." for bull (r1796749019692): bull beats pull by 8 but is itself 7.8 from what was heard: not sure (the cost of
+  // never letting the recogniser's own word decide a Wrong)
+  assert.equal(evaluate(T('pull'), ['Bom.'], [], { ...R('bull'), acoustic: L({ pull: -25.8, bull: -17.8, bom: -10 }) }).outcome, 'unclear');
+  // an unrelated word (banana for pen, r1796749214649): not sure, never accepted
+  assert.equal(evaluate(T('pen'), ['Banana'], [], { acoustic: L({ pen: -37, ben: -28.2, banana: -10 }) }).outcome, 'unclear');
 });
 
 test('twins: the written twin is Wrong only when it beats the target by 50x', () => {
@@ -93,10 +96,10 @@ test('twins: the written twin is Wrong only when it beats the target by 50x', ()
 });
 
 test('a real near word is no longer automatic Close: "vain" for van, "sheep" for ship (confirmed by the speaker)', () => {
-  // vain: -3.0 (r1796714704454) -> not sure; sheep: -6.4 (r1796715131314) -> Wrong
+  // vain: -3.0 (r1796714704454) -> not sure; sheep: -6.4 (r1796715131314) -> not sure since Judge v3.1
   assert.equal(evaluate(T('van'), ['Vain'], [], { ...R('fan'), acoustic: L({ van: -13, fan: -19.5, vain: -10 }) }).outcome, 'unclear');
-  const sheep = evaluate(T('ship'), ['Sheep.'], [], { acoustic: L({ ship: -16.4, sheep: -10 }) });
-  assert.equal(sheep.outcome, 'wrong'); assert.equal(sheep.by, 'audio-word');
+  // sheep: a vowel mistake, and "sheep" is not one of ship's pair words: not sure (no vowel pairs yet)
+  assert.equal(evaluate(T('ship'), ['Sheep.'], [], { acoustic: L({ ship: -16.4, sheep: -10 }) }).outcome, 'unclear');
   // a recognition slip stays Close: "Pool." for pull (-1.9 / -0.8), "Pan." for pen (-1.3)
   assert.equal(evaluate(T('pull'), ['Pool.'], [], { ...R('bull'), acoustic: L({ pull: -11.9, bull: -17, pool: -10 }) }).hits[0].grade, 'good');
   assert.equal(evaluate(T('pen'), ['Pan.'], [], { acoustic: L({ pen: -11.3, ben: -11.7, pan: -10 }) }).hits[0].grade, 'good');
