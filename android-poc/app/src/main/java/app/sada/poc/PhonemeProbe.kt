@@ -27,8 +27,12 @@ object PhonemeProbe {
     @Volatile var rssBeforeLoadMb = -1L; private set
     @Volatile var rssAfterLoadMb = -1L; private set
 
+    /** A failed load is not retried on every take (it would fail the same way); Delete or a new download resets it. */
+    @Volatile private var failedDir: String? = null
+
     fun load(dir: File): Boolean = synchronized(lock) {
         if (session != null) return true
+        if (failedDir == dir.absolutePath) return false
         val t0 = SystemClock.elapsedRealtime()
         rssBeforeLoadMb = mem().second
         return try {
@@ -43,6 +47,7 @@ object PhonemeProbe {
             true
         } catch (t: Throwable) {
             lastError = "${t.javaClass.simpleName}: ${t.message}"
+            failedDir = dir.absolutePath
             Diag.log("phonemeprobe", "load failed: $lastError")
             release(); false
         }
@@ -52,6 +57,9 @@ object PhonemeProbe {
         try { session?.close() } catch (_: Throwable) {}
         session = null; loaded = false
     }
+
+    /** Forget an earlier failed load (after Delete or a new download). */
+    fun reset() = synchronized(lock) { release(); failedDir = null; lastError = null }
 
     data class Run(val ms: Long, val frames: Int, val phones: List<String>)
 

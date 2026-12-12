@@ -55,7 +55,8 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
             .put("sizeMb", total / 1048576).put("diskMb", total / 1048576)
             .put("model", AccuracyPackCore.NAME).put("error", error ?: "")
             .put("phoneMb", totalMb).put("freeMb", availMb).put("memoryBlock", AccuracyPackCore.memoryGate(totalMb, availMb, low) ?: "")
-            .put("loaded", PhonemeProbe.loaded).put("loadMs", PhonemeProbe.loadMs)
+            .put("loaded", PhonemeProbe.loaded).put("loadMs", PhonemeProbe.loadMs).put("loadError", PhonemeProbe.lastError ?: "")
+            .put("oldVersion", !installed() && (File(ctx.filesDir, "accuracypack").listFiles()?.any { it.name != AccuracyPackCore.ID && !it.name.endsWith(".tmp") } == true))
     }
 
     fun emitStatus() = emit(status().put("type", "accpack"))
@@ -66,11 +67,15 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
     fun download() {
         if (state == "downloading" || state == "verifying" || installed()) { emitStatus(); return }
         val need = AccuracyPackCore.totalBytes + 30L * 1048576
-        val free = StatFs(ctx.filesDir.absolutePath).availableBytes
+        val old = File(ctx.filesDir, "accuracypack").listFiles()?.filter { it.name != AccuracyPackCore.ID }?.sumOf { d -> d.walkTopDown().filter { it.isFile }.sumOf { it.length() } } ?: 0L
+        val free = StatFs(ctx.filesDir.absolutePath).availableBytes + old
         if (free < need) {
             state = "failed"; error = "Not enough free space: ${need / 1048576} MB needed, ${free / 1048576} MB free."
             emitStatus(); return
         }
+        // an older version of the pack (e.g. the int8 file of the first test build) is removed first, to free its space
+        File(ctx.filesDir, "accuracypack").listFiles()?.filter { it.name != AccuracyPackCore.ID && !it.name.endsWith(".tmp") }?.forEach { it.deleteRecursively() }
+        PhonemeProbe.reset()
         cancel = false; bytes = 0; error = null; state = "downloading"; emitStatus()
         Thread({
             val tmp = File(ctx.filesDir, "accuracypack/${AccuracyPackCore.ID}.tmp")
@@ -133,7 +138,7 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
 
     fun delete() {
         cancel = true
-        PhonemeProbe.release()
+        PhonemeProbe.reset()
         File(ctx.filesDir, "accuracypack").deleteRecursively()
         state = "none"; bytes = 0; error = null
         emitStatus()

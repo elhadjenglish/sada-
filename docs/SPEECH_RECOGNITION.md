@@ -5,7 +5,12 @@
 > 11 Dec runs) found that a phoneme model as a second opinion next to Parakeet 110M catches lesson-sound errors the word
 > model "corrects" (fife, broud, Mab). Licence check: the small model first proposed (bobboyms 41h) was dropped, its
 > training audio has no stated licence. Chosen: facebook/wav2vec2-lv-60-espeak-cv-ft (Apache-2.0; Common Voice CC0 +
-> LibriSpeech/Libri-Light), int8 ONNX export by onnx-community (Apache-2.0), pinned revision c69750f, 303 MB.
+> LibriSpeech/Libri-Light), ONNX export by onnx-community (Apache-2.0), pinned revision c69750f.
+> First phone test (12 Dec, 39 takes): the int8 file (model_int8.onnx, 303 MB) never loaded: its ConvInteger layers have
+> int8 weights, which ONNX Runtime 1.23.2 (sherpa-onnx 1.12.33's runtime) does not implement (reproduced on desktop ORT
+> 1.23.2; the bake-off had used ORT 1.29). Replaced by the 4-bit file model_q4.onnx (231 MB, MatMulNBits; loads on
+> 1.23.2). Offline on ORT 1.23.2, thresholds re-chosen on dev only: held-out Wrong on correct 5/250, Unclear 8/250,
+> rivals apart 71/72, ben/banana 15/18, deliberate errors caught 9/15 (Judge v3.1 replay: 8, 47, 57, 10, 3).
 > - It is a separate, optional **accuracy pack** (AccuracyPack.kt / AccuracyPackCore.kt): its own Download / Delete,
 >   never in the APK, each file accepted only with the size and SHA-256 recorded in AccuracyPackCore.
 > - Test stage: Speech check > "Developer test: accuracy pack speed" > "Measure it after every take". After each take's

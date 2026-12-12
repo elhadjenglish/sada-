@@ -19,7 +19,10 @@ class AccuracyPackCoreTest {
     @Test fun pinnedRevisionAndSizes() {
         // the pack is the onnx-community int8 export at one fixed revision; the files and sizes checked on 12 Dec 2026
         assertTrue(AccuracyPackCore.FILES.all { it.url.contains("/resolve/${AccuracyPackCore.REVISION}/") && it.url.startsWith("https://huggingface.co/") })
-        assertEquals(317_717_417L, AccuracyPackCore.totalBytes)
+        assertEquals(241_696_276L, AccuracyPackCore.totalBytes)
+        // the 4-bit file: the int8 file's ConvInteger layers do not load on ONNX Runtime 1.23.2 (phone test 12 Dec 2026)
+        assertEquals("model_q4.onnx", AccuracyPackCore.MODEL)
+        assertTrue(AccuracyPackCore.FILES.none { it.name.contains("int8") })
         assertTrue(AccuracyPackCore.FILES.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
     }
 

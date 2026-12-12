@@ -21,6 +21,7 @@ export default function AccuracyProbePanel() {
       <summary>Developer test: accuracy pack speed</summary>
       <section className="spack compact" aria-label="Accuracy pack test">
         <p>Measures a second, larger model (sound-by-sound listening) on this phone. Results are not affected. Download <b>{st.sizeMb} MB</b>, Wi-Fi is best.</p>
+        {st.state === 'none' && st.oldVersion && <p className="fine">The first test file did not load on this phone. This version replaces it (the old file is removed).</p>}
         {st.state === 'none' && <button className="btn primary" onClick={() => { accDownload(); setSt((s) => ({ ...s, state: 'downloading', progress: 0 })); }}>Download {st.sizeMb} MB</button>}
         {(st.state === 'downloading' || st.state === 'verifying') && (
           <>
@@ -42,6 +43,7 @@ export default function AccuracyProbePanel() {
               <span>Measure it after every take <span className="fine">(also when you tap “Judge recordings again”)</span></span>
             </label>
             {st.memoryBlock ? <p className="spack-err">Not run now: {st.memoryBlock}.</p> : null}
+            {st.loadError ? <p className="spack-err">The model could not be loaded: {st.loadError}</p> : null}
             {sum && <p className="fine">{sum.n} takes · model {sum.medianMs} ms (slowest {sum.maxMs} ms) · with Sada {sum.medianTotalMs} ms · app memory peak {sum.peakMb} MB{sum.loadMs ? ` · loaded in ${(sum.loadMs / 1000).toFixed(1)} s` : ''}</p>}
             {last && last.outcome !== 'result' && <p className="spack-err">Last take: {last.outcome} {last.why || ''}</p>}
             {confirmDelete
