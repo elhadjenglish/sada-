@@ -1,5 +1,24 @@
 # Speaking Rush: speech recognition and pronunciation judging
 
+> **12 Dec 2026: accuracy pack, test stage (speed and memory on the phone only; no verdict changes).**
+> The offline bake-off on the labelled Speech check exports (dev = runs A, C, R1, R2, R4; held-out = B, D, R3, R5 and all
+> 11 Dec runs) found that a phoneme model as a second opinion next to Parakeet 110M catches lesson-sound errors the word
+> model "corrects" (fife, broud, Mab). Licence check: the small model first proposed (bobboyms 41h) was dropped, its
+> training audio has no stated licence. Chosen: facebook/wav2vec2-lv-60-espeak-cv-ft (Apache-2.0; Common Voice CC0 +
+> LibriSpeech/Libri-Light), int8 ONNX export by onnx-community (Apache-2.0), pinned revision c69750f, 303 MB.
+> - It is a separate, optional **accuracy pack** (AccuracyPack.kt / AccuracyPackCore.kt): its own Download / Delete,
+>   never in the APK, each file accepted only with the size and SHA-256 recorded in AccuracyPackCore.
+> - Test stage: Speech check > "Developer test: accuracy pack speed" > "Measure it after every take". After each take's
+>   verdict has been sent, PhonemeProbe runs the model on the same recording and stores a `probe` line with the recording
+>   (time of the model, time with Sada, frames, its phonemes, the app's peak / current memory, PSS, native heap, the
+>   phone's total / free memory). It comes out in "Save recordings to Downloads". "Judge recordings again" measures too.
+>   It never changes a verdict; every result is still Judge v3.1. Not loaded under 3.5 GB of phone memory, under 900 MB
+>   free, or when Android reports low memory (the line says "skipped" and why).
+> - It runs on the engine's worker after the result, so the two models never share the CPU; the next take's mic opens
+>   after it finishes (the waiting time shown for the following take is not representative while it is on).
+> - Next step only if the phone's time per word is acceptable: the hybrid judge (phoneme check when Parakeet is not sure,
+>   hiss check for th, unaspirated p = Close "add a puff of air", Duel logs with the small numbers).
+
 > **7 December 2026: audit after the first real-phone Speech check (Infinix X6837, phone microphone).**
 >
 > Root causes found

@@ -23,7 +23,8 @@ import java.nio.ByteOrder
  * Speech check: with keep=true the session's audio is stored privately on the phone (app files) so it can be judged
  * again later by either engine; it is never sent anywhere.
  */
-class RushHub(private val ctx: Context, val pack: SpeechPack, private val android: RushListener, private val emit: (JSONObject) -> Unit) {
+class RushHub(private val ctx: Context, val pack: SpeechPack, private val android: RushListener,
+              private val acc: AccuracyPack? = null, private val emit: (JSONObject) -> Unit) {
     private val mic = RushMic(ctx)
     private val worker = HandlerThread("sada-rushengine").also { it.start() }
     private val work = Handler(worker.looper)
@@ -89,7 +90,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         android.start(sid)
     }
 
-    fun release() { stop(); mic.release(); work.post { RushEngine.release() }; worker.quitSafely() }
+    fun release() { stop(); mic.release(); work.post { RushEngine.release(); PhonemeProbe.release() }; worker.quitSafely() }
 
     /** Speech check: judges a stored recording again with one engine. */
     fun replay(sid: Int, recId: String, engine: String, optsJson: String?) {
@@ -185,6 +186,43 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         if (ac.length() > 0) out.put("ac", ac)
         recId?.let { out.put("recId", it) }
         emit(out)
+        // TEST STAGE (accuracy pack): after the verdict has been sent, so the take's result is never held up by it
+        recId?.let { probe(sid, samples, it, kind, a) }
+    }
+
+    /**
+     * Accuracy pack speed test (Speech check only, when switched on): runs the phoneme model on the same recording and
+     * stores its time, the phone's memory and its phonemes as a "probe" line with the recording. Never changes a verdict.
+     * It runs on the engine's worker, so the next take's analysis waits for it: the two models never share the CPU.
+     */
+    private fun probe(sid: Int, samples: FloatArray, recId: String, kind: String, a: RushEngine.Analysis) {
+        val p = acc ?: return
+        try { if (p.probe && p.installed()) probeNow(p, sid, samples, recId, kind, a) }
+        catch (e: Throwable) { Diag.log("phonemeprobe", "probe failed: ${e.message}") } // a test must never stop Speech check
+    }
+
+    private fun probeNow(p: AccuracyPack, sid: Int, samples: FloatArray, recId: String, kind: String, a: RushEngine.Analysis) {
+        val line = JSONObject().put("type", "probe").put("sid", sid).put("kind", kind).put("at", System.currentTimeMillis())
+            .put("engine", AccuracyPackCore.ID).put("threads", PhonemeProbe.THREADS).put("audioMs", samples.size * 1000L / SAMPLE_RATE)
+            .put("sadaMs", a.asrMs + a.scoreMs)
+        val (phoneMb, freeMb, low) = p.memory()
+        try {
+            val block = if (PhonemeProbe.loaded) null else AccuracyPackCore.memoryGate(phoneMb, freeMb, low)
+            if (block != null) {
+                line.put("outcome", "skipped").put("why", block)
+            } else if (!PhonemeProbe.load(p.dir)) {
+                line.put("outcome", "load-failed").put("why", PhonemeProbe.lastError ?: "")
+            } else {
+                val r = PhonemeProbe.run(samples)
+                line.put("outcome", "result").put("ms", r.ms).put("frames", r.frames).put("phones", r.phones.joinToString(" "))
+                    .put("totalMs", a.asrMs + a.scoreMs + r.ms).put("loadMs", PhonemeProbe.loadMs)
+            }
+        } catch (e: Throwable) {
+            line.put("outcome", "error").put("why", "${e.javaClass.simpleName}: ${e.message}")
+        }
+        PhonemeProbe.memoryJson(line, phoneMb, freeMb, low)
+        recs.append(recId, line.toString())
+        p.emitProbe(line)
     }
 
     private fun parseGroups(a: JSONArray?): List<List<String>> {

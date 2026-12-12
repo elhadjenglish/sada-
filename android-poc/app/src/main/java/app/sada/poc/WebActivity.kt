@@ -43,11 +43,17 @@ class WebActivity : Activity() {
     private val host = "appassets.androidplatform.net"
     private val rush by lazy { RushListener(this) { emitRush(it) } }
     private val speechPack by lazy { SpeechPack(this) { emitPack(it) } }
-    private val hub by lazy { RushHub(this, speechPack, rush) { emitRush(it) } }
+    private val accuracyPack by lazy { AccuracyPack(this) { emitAcc(it) } }
+    private val hub by lazy { RushHub(this, speechPack, rush, accuracyPack) { emitRush(it) } }
 
     /** Sends a speech-pack event (download progress, installed, failed) to the page. */
     private fun emitPack(o: JSONObject) {
         runOnUiThread { if (!isDestroyed) web.evaluateJavascript("window.__sadaPack && window.__sadaPack(" + o.toString() + ")", null) }
+    }
+
+    /** Sends an accuracy-pack event (download progress, status, one measured take) to the page. */
+    private fun emitAcc(o: JSONObject) {
+        runOnUiThread { if (!isDestroyed) web.evaluateJavascript("window.__sadaAcc && window.__sadaAcc(" + o.toString() + ")", null) }
     }
 
     /** Sends a Speaking Rush event to the page. */
@@ -452,6 +458,12 @@ class WebActivity : Activity() {
         @JavascriptInterface fun speechPackDelete() { runOnUiThread { hub.stop(); speechPack.delete() } }
         @JavascriptInterface fun speechPackSetEngine(engine: String) { speechPack.engine = engine }
         @JavascriptInterface fun speechPackWarmUp() { hub.warmUp() }
+        // ---- Accuracy pack (optional phoneme model; TEST STAGE: Speech check speed/memory measurement only) ----
+        @JavascriptInterface fun accuracyPackStatus(): String = accuracyPack.status().toString()
+        @JavascriptInterface fun accuracyPackDownload() { accuracyPack.download() }
+        @JavascriptInterface fun accuracyPackCancel() { accuracyPack.cancel() }
+        @JavascriptInterface fun accuracyPackDelete() { runOnUiThread { hub.stop(); accuracyPack.delete() } }
+        @JavascriptInterface fun accuracyPackSetProbe(on: Boolean) { accuracyPack.probe = on }
         /** Evidence of the last crash (JSON, "{}" if none): stack trace, last steps, Android's exit record. */
         @JavascriptInterface fun crashReport(): String = try { CrashReport.collect(this@WebActivity).toString() } catch (e: Throwable) { "{\"error\":\"${e.javaClass.simpleName}\"}" }
         @JavascriptInterface fun crashReportClear() { CrashReport.clear(this@WebActivity) }

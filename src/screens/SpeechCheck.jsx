@@ -17,6 +17,7 @@ import { CHECK_ITEMS, judgeAttempt, metrics, median, judgementRecord, truthLabel
 import { createCheckFlow, candidatesOf, cardHint, storeTruth, REVIEW_MS } from '../lib/speechCheckFlow.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
+import AccuracyProbePanel from '../components/AccuracyProbePanel.jsx';
 import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
 
 const KEY = 'sada-speech-check-v2';
@@ -171,6 +172,7 @@ export default function SpeechCheck({ onClose }) {
         )}
         <CrashReportCard />
         <SpeechPackPanel compact />
+        <AccuracyProbePanel />
         {support ? <button className="btn primary big rush-go" onClick={begin}>Start</button>
           : <p className="error">Speech recognition isn’t available here.</p>}
         {runs.length > 0 && <button className="btn ghost" onClick={() => setPhase('done')}>See earlier results ({runs.length})</button>}
