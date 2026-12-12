@@ -16,14 +16,27 @@ class AccuracyPackCoreTest {
     private fun tmp(): File = Files.createTempDirectory("accpack").toFile()
     private fun res(name: String) = File(javaClass.classLoader!!.getResource(name)!!.toURI())
 
-    @Test fun pinnedRevisionAndSizes() {
-        // the pack is the onnx-community int8 export at one fixed revision; the files and sizes checked on 12 Dec 2026
-        assertTrue(AccuracyPackCore.FILES.all { it.url.contains("/resolve/${AccuracyPackCore.REVISION}/") && it.url.startsWith("https://huggingface.co/") })
-        assertEquals(241_696_276L, AccuracyPackCore.totalBytes)
-        // the 4-bit file: the int8 file's ConvInteger layers do not load on ONNX Runtime 1.23.2 (phone test 12 Dec 2026)
-        assertEquals("model_q4.onnx", AccuracyPackCore.MODEL)
-        assertTrue(AccuracyPackCore.FILES.none { it.name.contains("int8") })
+    @Test fun pinnedFilesAndSizes() {
+        // vocabulary: Hugging Face at one fixed revision; model: this repository's GitHub Release (built by the workflow)
+        val model = AccuracyPackCore.FILES.first { it.name == AccuracyPackCore.MODEL }
+        val vocab = AccuracyPackCore.FILES.first { it.name == AccuracyPackCore.VOCAB }
+        assertEquals("model_mm_int8.onnx", AccuracyPackCore.MODEL)
+        assertEquals("https://github.com/elhadjenglish/sada-/releases/download/accuracy-model-v1/model_mm_int8.onnx", model.url)
+        assertEquals("21ab5585b4e36982d35c1425509e3846ebac0e229a71f3c47082cf32155e4588", model.sha256)
+        assertEquals(356_573_419L, model.bytes)
+        assertTrue(vocab.url.startsWith("https://huggingface.co/") && vocab.url.contains("/resolve/${AccuracyPackCore.REVISION}/"))
+        assertEquals(356_578_056L, AccuracyPackCore.totalBytes)
         assertTrue(AccuracyPackCore.FILES.all { it.sha256.matches(Regex("[0-9a-f]{64}")) })
+        // the workflow reads these two lines from this file: keep them on one line each
+        val src = File("src/main/java/app/sada/poc/AccuracyPackCore.kt").takeIf { it.isFile }?.readText()
+        if (src != null) {
+            assertTrue(src.contains("const val SOURCE_SHA256 = \"${AccuracyPackCore.SOURCE_SHA256}\""))
+            assertTrue(src.contains("AccFile(\"model_mm_int8.onnx\", RELEASE + \"model_mm_int8.onnx\", \"${model.sha256}\""))
+        }
+    }
+
+    @Test fun memoryGateForTheSecondCopy() {
+        assertTrue(AccuracyPackCore.MIN_AVAIL_SECOND_MB > AccuracyPackCore.MIN_AVAIL_MB)
     }
 
     @Test fun realVocabularyMatchesThePinnedHashAndParses() {

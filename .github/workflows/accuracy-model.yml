@@ -1,0 +1,112 @@
+# Builds the accuracy pack's phoneme model and publishes it as a GitHub Release asset of this repository, where the
+# app downloads it (Speech check > Developer test). Run it by hand: Actions > this workflow > Run workflow.
+# Every value it needs (revision, tag, input and output SHA-256) is read from AccuracyPackCore.kt, the same file the app
+# uses. It publishes only a file whose SHA-256 equals the one pinned there; anything else stops with an error.
+# The model: facebook/wav2vec2-lv-60-espeak-cv-ft (Apache-2.0), ONNX export by onnx-community (Apache-2.0), with only
+# the transformer's MatMul layers compressed to int8 (android-poc/scripts/build-accuracy-model.py).
+name: "Accuracy pack: build and publish the phoneme model"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write          # needed to create the release and upload the file
+
+concurrency:
+  group: accuracy-model
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PIN_FILE: android-poc/app/src/main/java/app/sada/poc/AccuracyPackCore.kt
+      ASSET: model_mm_int8.onnx
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read the pinned values from AccuracyPackCore.kt
+        id: pin
+        run: |
+          REV=$(sed -n 's/.*const val REVISION = "\([0-9a-f]\{40\}\)".*/\1/p' "$PIN_FILE")
+          TAG=$(sed -n 's/.*const val RELEASE_TAG = "\([A-Za-z0-9._-]*\)".*/\1/p' "$PIN_FILE")
+          SRC=$(sed -n 's/.*const val SOURCE_SHA256 = "\([0-9a-f]\{64\}\)".*/\1/p' "$PIN_FILE")
+          OUT=$(sed -n 's/.*AccFile("model_mm_int8.onnx", RELEASE + "model_mm_int8.onnx", "\([0-9a-f]\{64\}\)", \([0-9_]*\)L).*/\1/p' "$PIN_FILE")
+          SIZE=$(sed -n 's/.*AccFile("model_mm_int8.onnx", RELEASE + "model_mm_int8.onnx", "[0-9a-f]\{64\}", \([0-9_]*\)L).*/\1/p' "$PIN_FILE" | tr -d _)
+          for v in REV TAG SRC OUT SIZE; do [ -n "${!v}" ] || { echo "::error::$v not found in $PIN_FILE"; exit 1; }; done
+          printf 'rev=%s\ntag=%s\nsrc=%s\nout=%s\nsize=%s\n' "$REV" "$TAG" "$SRC" "$OUT" "$SIZE" >> "$GITHUB_OUTPUT"
+          echo "Revision $REV, release $TAG, expected $ASSET SHA-256 $OUT ($SIZE bytes)"
+
+      - name: Already published and correct?
+        id: have
+        run: |
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.pin.outputs.tag }}/$ASSET"
+          if curl -fsSL --retry 3 -o existing.onnx "$URL"; then
+            GOT=$(sha256sum existing.onnx | cut -d' ' -f1)
+            if [ "$GOT" = "${{ steps.pin.outputs.out }}" ]; then
+              echo "The release already has the correct file. Nothing to do."; echo "done=1" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            echo "::warning::The release has a different $ASSET ($GOT); it will be replaced by the pinned one."
+          else
+            echo "Not published yet."
+          fi
+          rm -f existing.onnx; echo "done=0" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        if: steps.have.outputs.done != '1'
+        with:
+          python-version: '3.11'
+
+      - name: Install the pinned tools
+        if: steps.have.outputs.done != '1'
+        run: pip install -r android-poc/scripts/requirements-accuracy-model.txt
+
+      - name: Download the fp32 export (Hugging Face, pinned revision) and check it
+        if: steps.have.outputs.done != '1'
+        run: |
+          URL="https://huggingface.co/onnx-community/wav2vec2-lv-60-espeak-cv-ft-ONNX/resolve/${{ steps.pin.outputs.rev }}/onnx/model.onnx"
+          curl -fL --retry 8 --retry-delay 20 --retry-all-errors -o model.onnx "$URL"
+          GOT=$(sha256sum model.onnx | cut -d' ' -f1)
+          [ "$GOT" = "${{ steps.pin.outputs.src }}" ] || { echo "::error::model.onnx has SHA-256 $GOT, expected ${{ steps.pin.outputs.src }}"; exit 1; }
+          echo "fp32 export OK ($(stat -c %s model.onnx) bytes)"
+
+      - name: Build the int8 file and check it
+        if: steps.have.outputs.done != '1'
+        run: |
+          python -I android-poc/scripts/build-accuracy-model.py model.onnx "$ASSET"
+          GOT=$(sha256sum "$ASSET" | cut -d' ' -f1); N=$(stat -c %s "$ASSET")
+          echo "Built $ASSET: SHA-256 $GOT, $N bytes"
+          [ "$GOT" = "${{ steps.pin.outputs.out }}" ] && [ "$N" = "${{ steps.pin.outputs.size }}" ] || {
+            echo "::error::The built file does not match the pinned one (expected ${{ steps.pin.outputs.out }}, ${{ steps.pin.outputs.size }} bytes). Nothing was published."; exit 1; }
+
+      - name: Publish as a release asset
+        if: steps.have.outputs.done != '1'
+        run: |
+          TAG="${{ steps.pin.outputs.tag }}"
+          cat > NOTICE-accuracy-model.txt <<NOTE
+          model_mm_int8.onnx: phoneme recognition model for the Sada accuracy pack (test stage).
+          Original model: facebook/wav2vec2-lv-60-espeak-cv-ft (https://huggingface.co/facebook/wav2vec2-lv-60-espeak-cv-ft),
+          by Meta AI (Facebook), Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
+          ONNX export: onnx-community/wav2vec2-lv-60-espeak-cv-ft-ONNX, revision ${{ steps.pin.outputs.rev }}, Apache License 2.0.
+          Modification: the MatMul weights were quantized to int8 (per channel) with ONNX Runtime 1.23.2's quantize_dynamic
+          (android-poc/scripts/build-accuracy-model.py in ${GITHUB_REPOSITORY}); nothing else was changed.
+          SHA-256 ${{ steps.pin.outputs.out }}
+          NOTE
+          sed -i 's/^ *//' NOTICE-accuracy-model.txt
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --latest=false --title "Accuracy pack model (test)" \
+              --notes-file NOTICE-accuracy-model.txt --target "$GITHUB_SHA"
+          fi
+          gh release upload "$TAG" "$ASSET" NOTICE-accuracy-model.txt --clobber
+
+      - name: Check the public download
+        if: steps.have.outputs.done != '1'
+        run: |
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.pin.outputs.tag }}/$ASSET"
+          sleep 10
+          curl -fsSL --retry 5 --retry-delay 10 -o check.onnx "$URL"
+          GOT=$(sha256sum check.onnx | cut -d' ' -f1)
+          [ "$GOT" = "${{ steps.pin.outputs.out }}" ] || { echo "::error::The public download has SHA-256 $GOT"; exit 1; }
+          echo "Published and verified: $URL"

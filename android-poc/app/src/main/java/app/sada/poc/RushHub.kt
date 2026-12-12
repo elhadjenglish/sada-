@@ -203,19 +203,27 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
 
     private fun probeNow(p: AccuracyPack, sid: Int, samples: FloatArray, recId: String, kind: String, a: RushEngine.Analysis) {
         val line = JSONObject().put("type", "probe").put("sid", sid).put("kind", kind).put("at", System.currentTimeMillis())
-            .put("engine", AccuracyPackCore.ID).put("threads", PhonemeProbe.THREADS).put("audioMs", samples.size * 1000L / SAMPLE_RATE)
+            .put("engine", AccuracyPackCore.ID).put("audioMs", samples.size * 1000L / SAMPLE_RATE)
             .put("sadaMs", a.asrMs + a.scoreMs)
         val (phoneMb, freeMb, low) = p.memory()
         try {
             val block = if (PhonemeProbe.loaded) null else AccuracyPackCore.memoryGate(phoneMb, freeMb, low)
             if (block != null) {
                 line.put("outcome", "skipped").put("why", block)
-            } else if (!PhonemeProbe.load(p.dir)) {
+            } else if (!PhonemeProbe.load(p.dir) { p.memory().second }) {
                 line.put("outcome", "load-failed").put("why", PhonemeProbe.lastError ?: "")
             } else {
-                val r = PhonemeProbe.run(samples)
-                line.put("outcome", "result").put("ms", r.ms).put("frames", r.frames).put("phones", r.phones.joinToString(" "))
-                    .put("totalMs", a.asrMs + a.scoreMs + r.ms).put("loadMs", PhonemeProbe.loadMs)
+                val runs = PhonemeProbe.run(samples)
+                val first = runs.first()
+                // "ms"/"phones" = the 2-thread copy (as in the first test build); ms2/ms4 = each copy; first = which ran first
+                val r2 = runs.firstOrNull { it.threads == 2 } ?: first
+                line.put("outcome", "result").put("ms", r2.ms).put("frames", r2.frames).put("phones", r2.phones.joinToString(" "))
+                    .put("totalMs", a.asrMs + a.scoreMs + r2.ms).put("loadMs", PhonemeProbe.loadMs).put("first", first.threads)
+                for (r in runs) {
+                    line.put("ms${r.threads}", r.ms).put("loadMs${r.threads}", PhonemeProbe.loadMsBy[r.threads] ?: 0L)
+                    if (r.phones != r2.phones) line.put("phones${r.threads}", r.phones.joinToString(" "))
+                }
+                PhonemeProbe.secondSkipped?.let { line.put("fourThreads", "not loaded: $it") }
             }
         } catch (e: Throwable) {
             line.put("outcome", "error").put("why", "${e.javaClass.simpleName}: ${e.message}")

@@ -1,0 +1,7 @@
+# Pinned tools for build-accuracy-model.py: the same versions always give the same file (SHA-256 checked).
+onnxruntime==1.23.2
+onnx==1.19.1
+numpy==2.2.6
+protobuf==6.31.1
+sympy==1.14.0
+packaging==25.0

@@ -38,7 +38,14 @@ test('accuracy pack: probe summary uses only measured takes (median, slowest, pe
     { outcome: 'result', ms: 1200, totalMs: 1300, peakMb: 950 },
     { outcome: 'result', ms: 900, totalMs: 1000, peakMb: 940 },
   ]);
-  assert.deepEqual(s, { n: 3, medianMs: 900, maxMs: 1200, medianTotalMs: 1000, peakMb: 950, loadMs: 2500 });
+  assert.deepEqual(s, { n: 3, medianMs: 900, maxMs: 1200, medianTotalMs: 1000, peakMb: 950, loadMs: 2500, n4: 0, medianMs4: null, maxMs4: null });
+  // second test build: each take also has the 4-thread time
+  const t = acc.probeSummary([
+    { outcome: 'result', ms: 520, ms2: 520, ms4: 430, totalMs: 610, peakMb: 1300 },
+    { outcome: 'result', ms: 610, ms2: 610, ms4: 400, totalMs: 700, peakMb: 1310 },
+    { outcome: 'result', ms: 480, ms2: 480, ms4: 470, totalMs: 570, peakMb: 1305 },
+  ]);
+  assert.equal(t.medianMs, 520); assert.equal(t.medianMs4, 430); assert.equal(t.maxMs4, 470); assert.equal(t.n4, 3);
   assert.equal(acc.probeSummary([{ outcome: 'error' }]), null);
   assert.equal(acc.probeSummary(undefined), null);
 });

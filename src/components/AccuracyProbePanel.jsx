@@ -20,8 +20,8 @@ export default function AccuracyProbePanel() {
     <details className="scheck-truth-list">
       <summary>Developer test: accuracy pack speed</summary>
       <section className="spack compact" aria-label="Accuracy pack test">
-        <p>Measures a second, larger model (sound-by-sound listening) on this phone. Results are not affected. Download <b>{st.sizeMb} MB</b>, Wi-Fi is best.</p>
-        {st.state === 'none' && st.oldVersion && <p className="fine">The first test file did not load on this phone. This version replaces it (the old file is removed).</p>}
+        <p>Measures a second, larger model (sound-by-sound listening) on this phone, with 2 and with 4 processor cores. Results are not affected. Download <b>{st.sizeMb} MB</b>, Wi-Fi is best.</p>
+        {st.state === 'none' && st.oldVersion && <p className="fine">A new test version of the model is needed. The earlier file is removed first.</p>}
         {st.state === 'none' && <button className="btn primary" onClick={() => { accDownload(); setSt((s) => ({ ...s, state: 'downloading', progress: 0 })); }}>Download {st.sizeMb} MB</button>}
         {(st.state === 'downloading' || st.state === 'verifying') && (
           <>
@@ -44,7 +44,8 @@ export default function AccuracyProbePanel() {
             </label>
             {st.memoryBlock ? <p className="spack-err">Not run now: {st.memoryBlock}.</p> : null}
             {st.loadError ? <p className="spack-err">The model could not be loaded: {st.loadError}</p> : null}
-            {sum && <p className="fine">{sum.n} takes · model {sum.medianMs} ms (slowest {sum.maxMs} ms) · with Sada {sum.medianTotalMs} ms · app memory peak {sum.peakMb} MB{sum.loadMs ? ` · loaded in ${(sum.loadMs / 1000).toFixed(1)} s` : ''}</p>}
+            {sum && <p className="fine">{sum.n} takes · 2 cores: {sum.medianMs} ms (slowest {sum.maxMs} ms){sum.n4 ? ` · 4 cores: ${sum.medianMs4} ms (slowest ${sum.maxMs4} ms)` : ''} · app memory peak {sum.peakMb} MB{sum.loadMs ? ` · loaded in ${(sum.loadMs / 1000).toFixed(1)} s` : ''}</p>}
+            {st.fourThreads ? <p className="fine">4 cores: {st.fourThreads}</p> : null}
             {last && last.outcome !== 'result' && <p className="spack-err">Last take: {last.outcome} {last.why || ''}</p>}
             {confirmDelete
               ? <button className="btn ghost danger" onClick={() => { accDelete(); setConfirmDelete(false); setProbes([]); }}>Delete ({st.diskMb} MB)?</button>

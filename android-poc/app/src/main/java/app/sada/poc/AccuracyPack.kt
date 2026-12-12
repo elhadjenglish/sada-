@@ -34,7 +34,7 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
         if (!installed() || PhonemeProbe.loaded) return
         val (totalMb, availMb, low) = memory()
         if (AccuracyPackCore.memoryGate(totalMb, availMb, low) != null) return
-        Thread({ PhonemeProbe.load(dir); emitStatus() }, "sada-phoneme-warmup").start()
+        Thread({ PhonemeProbe.load(dir) { memory().second }; emitStatus() }, "sada-phoneme-warmup").start()
     }
 
     fun installed(): Boolean = AccuracyPackCore.looksInstalled(dir)
@@ -56,6 +56,7 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
             .put("model", AccuracyPackCore.NAME).put("error", error ?: "")
             .put("phoneMb", totalMb).put("freeMb", availMb).put("memoryBlock", AccuracyPackCore.memoryGate(totalMb, availMb, low) ?: "")
             .put("loaded", PhonemeProbe.loaded).put("loadMs", PhonemeProbe.loadMs).put("loadError", PhonemeProbe.lastError ?: "")
+            .put("fourThreads", PhonemeProbe.secondSkipped?.let { "not loaded: $it" } ?: "")
             .put("oldVersion", !installed() && (File(ctx.filesDir, "accuracypack").listFiles()?.any { it.name != AccuracyPackCore.ID && !it.name.endsWith(".tmp") } == true))
     }
 

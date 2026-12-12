@@ -11,6 +11,17 @@
 > 1.23.2; the bake-off had used ORT 1.29). Replaced by the 4-bit file model_q4.onnx (231 MB, MatMulNBits; loads on
 > 1.23.2). Offline on ORT 1.23.2, thresholds re-chosen on dev only: held-out Wrong on correct 5/250, Unclear 8/250,
 > rivals apart 71/72, ben/banana 15/18, deliberate errors caught 9/15 (Judge v3.1 replay: 8, 47, 57, 10, 3).
+> Second phone test (12 Dec, 4-bit file, 39 takes + 74 replays): loads in 1.2 s, then **1.17 s per word** (median; slowest
+> 1.74 s), app memory 420 -> about 900 MB, no crash. Too slow (bar: about 0.6 s median, 1 s slowest). Cutting silence
+> before the model saved only 12% (offline). Now testing **model_mm_int8.onnx** (356 MB): only the transformer's MatMul
+> layers in int8, the first sound layers in float (loads on ORT 1.23.2; 2.1x faster than the 4-bit file on a desktop
+> CPU). Not on Hugging Face, so it is built by `.github/workflows/accuracy-model.yml` (run by hand) with pinned tools
+> (android-poc/scripts/requirements-accuracy-model.txt) and published as the asset of the release `accuracy-model-v1`
+> of this public repository; the workflow publishes only a file whose SHA-256 equals the one in AccuracyPackCore.kt
+> (the same tools give the same file on Python 3.11 and 3.13). Offline on ORT 1.23.2, thresholds re-chosen on dev:
+> held-out Wrong on correct 8/250, Unclear 8, rivals apart 71/72, ben/banana 16/18, deliberate errors caught 9/15.
+> The probe now loads the model twice (2 and 4 CPU threads; the 4-thread copy only with 1.5 GB still free) and times
+> both on every take, alternating which runs first: `ms2`, `ms4`, `first` in the probe line (`ms` = 2 threads).
 > - It is a separate, optional **accuracy pack** (AccuracyPack.kt / AccuracyPackCore.kt): its own Download / Delete,
 >   never in the APK, each file accepted only with the size and SHA-256 recorded in AccuracyPackCore.
 > - Test stage: Speech check > "Developer test: accuracy pack speed" > "Measure it after every take". After each take's
