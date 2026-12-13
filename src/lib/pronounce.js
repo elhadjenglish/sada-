@@ -16,6 +16,7 @@
 // The target is never sent to the recogniser as a hint, so a match is real evidence.
 import { norm } from './text.js';
 import { pronounce, VOWELS, CONTRACTIONS, LEXICON } from './lexicon.js';
+import { applyPhonemes } from './phonemes.js';
 
 /* ------------------------------------------------------------------ phonemes */
 
@@ -380,6 +381,7 @@ const SHORT = 3; // targets of 3 phonemes or fewer ("pen", "tea", "pull") are wh
  * opts.rivals: twin decoys on screen [{ word, accept?, of: targetId, ifOtherHeard: 'wrong'|'close' }]
  * opts.acoustic: the Sada engine's audio scores [{ w, p, ll }] (see above), or nothing
  * opts.snr: speech-to-noise ratio of the recording in dB (Sada engine), or nothing
+ * opts.phonemes: the accuracy pack's numbers for this recording (phonemes.js), or nothing (= Judge v3.1)
  * Returns { outcome: 'hit'|'wrong'|'unclear', hits: [{ id, grade: 'perfect'|'good', note, heardAs }], heard,
  *           reason, aim?, twinOf?, contrast?, by? }
  *   reason (for 'unclear'): 'nothing' | 'filler' | 'unsure' | 'twin-unsure' | 'disagree' | 'near-unsure' | 'noisy'
@@ -391,12 +393,13 @@ const SHORT = 3; // targets of 3 phonemes or fewer ("pen", "tea", "pull") are wh
 export const NOISY_SNR = 6; // dB: speech barely above the room noise (reported by the Sada engine)
 
 export function evaluate(targets, alts, conf = [], opts = {}) {
-  const r = evaluateText(targets, alts, conf, opts);
+  let r = evaluateText(targets, alts, conf, opts);
   // a recording that is mostly noise can't prove a mistake
   if (r.outcome === 'wrong' && typeof opts.snr === 'number' && opts.snr < NOISY_SNR) {
-    return { outcome: 'unclear', reason: 'noisy', hits: [], heard: r.heard, aim: r.aim };
+    r = { outcome: 'unclear', reason: 'noisy', hits: [], heard: r.heard, aim: r.aim };
   }
-  return r;
+  // Judge v4: the accuracy pack's phoneme numbers, when the phone sent them (see phonemes.js). Without: Judge v3.1.
+  return opts.phonemes ? applyPhonemes(r, targets, opts) : r;
 }
 
 const contrastOf = (a, b) => classify(firstPron(a), firstPron(b)).contrasts[0];

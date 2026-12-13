@@ -21,13 +21,13 @@ function twinStage(c) {
 export function judgeBoth(c) {
   const alts = c.alts || [], conf = c.conf || [];
   if (c.mode === 'twins') {
-    const now = judgeStage(twinStage(c), alts, conf, c.ac, c.snr);
+    const now = judgeStage(twinStage(c), alts, conf, c.ac, c.snr, c.pk);
     const before = judgeStageLegacy([{ id: 1, word: c.target, accept: c.accept || [] }],
       c.rival ? [{ word: c.rival, accept: [], of: 1, ifOtherHeard: c.rivalRule === 'close' ? 'close' : 'wrong' }] : [], alts, conf);
     return { now: verdictOf(now), before: verdictOf(before), detail: now };
   }
   const t = [{ id: 1, word: c.target, accept: c.accept || [] }];
-  const now = judge(t, alts, conf, { acoustic: c.ac, snr: c.snr });
+  const now = judge(t, alts, conf, { acoustic: c.ac, snr: c.snr, phonemes: c.pk });
   return { now: verdictOf(now), before: verdictOf(judgeLegacy(t, alts, conf)), detail: now };
 }
 
@@ -95,7 +95,7 @@ export const CHECK_ITEMS = [
 ].map((x, i) => ({ ...x, n: i + 1, mode: x.rival ? 'twins' : 'free', said: x.say === x.target ? 'target' : 'wrong' }));
 
 /** Judges one attempt (what an engine returned for a card): { now, before } verdicts. */
-export const judgeAttempt = (item, a) => judgeBoth({ ...item, alts: a.alts || [], conf: a.conf || [], ac: a.ac, snr: a.snr });
+export const judgeAttempt = (item, a) => judgeBoth({ ...item, alts: a.alts || [], conf: a.conf || [], ac: a.ac, snr: a.snr, pk: a.pk });
 
 /** Median of numbers (null if none). */
 export const median = (xs) => { const v = xs.filter((x) => typeof x === 'number').sort((a, b) => a - b); return v.length ? v[Math.floor(v.length / 2)] : null; };
@@ -182,6 +182,8 @@ export function judgementRecord(item, label, a, { engine, kind = 'live', session
     evidence: evidenceOf(item, alts[0], a.ac),
     engineMode: a.engineMode ?? null, mic: a.mic ?? null, snrDb: typeof a.snr === 'number' ? a.snr : null,
     asrMs: a.asrMs ?? null, scoreMs: a.refereeMs ?? null, latencyMs: a.latencyMs ?? null, recId: a.recId ?? null,
+    // Judge v4: which judge decided, what the accuracy pack found, and its numbers (null = Judge v3.1, no pack)
+    judge: j?.detail?.judge === 'v4' ? 'v4' : 'v3.1', why4: j?.detail?.why4 ?? null, pk: a.pk ?? null,
   };
 }
 

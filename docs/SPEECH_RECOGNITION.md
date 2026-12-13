@@ -1,5 +1,38 @@
 # Speaking Rush: speech recognition and pronunciation judging
 
+> **13 Dec 2026: Judge v4 = Judge v3.1 + the optional accuracy pack (every mode).**
+> - **What:** when Judge v3.1 would not give a clear Perfect, the phone runs the accuracy pack's phoneme model
+>   (wav2vec2 lv-60 espeak, Apache-2.0; `model_mm_int8.onnx` from this repository's release `accuracy-model-v1`,
+>   1 copy, 2 CPU threads) on the same recording and the page decides with a few numbers per word (src/lib/phonemes.js).
+>   Measured on the Infinix Hot 40 Pro: 0.51 s per word (median; slowest 0.71 s), about 380 MB of memory.
+> - **Where:** one place, `evaluate()` in pronounce.js (`opts.phonemes`), so Speech check, Free Play, all Worlds stages,
+>   Duel and the Duel server judge the same way. The voice layer (rushVoice.js `withPhonemes`) asks the phone only when
+>   the screen passes `judgeTargets` and the pack is usable; the answer waits at most 4 s, else Judge v3.1.
+> - **Without it** (no accuracy pack, too little memory, the browser, the phone's recogniser, old Duel logs): Judge v3.1,
+>   unchanged. Judge v3.1's rule stays: the recogniser's own word alone never gives Wrong (a "different word" Wrong also
+>   needs the phoneme model's own reading to be far from the word).
+> - **Rules** (thresholds `V4` in phonemes.js, all chosen on the DEV runs A, C, R1, R2, R4 of 8-9 Dec only):
+>   Wrong when a taught sound (p/b, v/f, th/t/s/f, dh/d/z) or the rival clearly wins; "th heard as s" is overruled when
+>   the model-free hiss check finds no s-like hiss where the th is (quieter than -14 dB); unaspirated p (no clear b:
+>   phoneme b-score < 4 and recogniser b-over-p < 5) = **Close, "add a puff of air"**; Unclear becomes Close when the
+>   sounds fit the word; noisy recordings never become Wrong.
+> - **Duel:** each log entry may carry `pk` (cleanPhonemes: at most 8 words, rounded numbers); the server replays it.
+> - **Measured offline** on the labelled Speech check exports (Judge v3.1 -> Judge v4; ChatGPT voice separately):
+>
+>   | | correct: Wrong | correct: Unclear | rivals told apart | ben/banana | deliberate errors caught |
+>   |---|---|---|---|---|---|
+>   | dev | 4 -> 0 / 123 | 19 -> 1 | 26 -> 32 / 33 | 4 -> 9 / 9 | 3 -> 5 / 13 |
+>   | held-out (B, D, R3, R5, 11 Dec) | 8 -> 7 / 250 | 47 -> 8 | 57 -> 72 / 72 | 10 -> 16 / 18 | 3 -> 7 / 15 |
+>   | ChatGPT voice | 0 -> 3 / 52 (all on the half-speed copy) | 10 -> 3 | 14 -> 14 / 16 | 2 -> 3 / 4 | - |
+>
+>   The phoneme model was asked on 60 % of dev takes (54 of 123 correct words). Not independent: the hiss rule and the
+>   "of" exception were designed after looking at held-out mistakes (thresholds still from dev). The p rule turns two
+>   held-out deliberate errors ("Shib", "peace") into Close with the puff tip. Known misses: dev R1 "sick" on the thick
+>   card is credited (a quiet s); 13 Dec "Mums" for month stays Wrong (hiss -13.9 dB, just above the -14 dB line).
+> - **Accuracy pack panel** (Free Play and Speech check, after the speech pack): optional, 340 MB, Wi-Fi recommended.
+>   The speed panel ("Developer test") is hidden: tap the "Accuracy pack" title 7 times to show or hide it.
+> - **Rollback:** reverting this one commit restores Judge v3.1 (and the earlier test build).
+
 > **12 Dec 2026: accuracy pack, test stage (speed and memory on the phone only; no verdict changes).**
 > The offline bake-off on the labelled Speech check exports (dev = runs A, C, R1, R2, R4; held-out = B, D, R3, R5 and all
 > 11 Dec runs) found that a phoneme model as a second opinion next to Parakeet 110M catches lesson-sound errors the word

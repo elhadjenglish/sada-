@@ -9,6 +9,7 @@ import {
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import SpeechCheck from './SpeechCheck.jsx';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
+import AccuracyPackPanel from '../components/AccuracyPackPanel.jsx';
 import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
 import { listenCandidates } from '../lib/pronounce.js';
 import { packWarmUp, packStatus } from '../lib/speechPack.js';
@@ -92,7 +93,7 @@ export default function Rush({ onClose }) {
     for (const e of events) {
       if (e.type === 'hit') {
         const special = e.word.kind === 'gold' ? ' · slow time!' : e.word.kind === 'heart' ? ' · +1 ♥' : '';
-        const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'close' ? `Close (heard “${e.heardAs}”)` : 'Good';
+        const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'puff' ? 'Close · add a puff of air' : e.note === 'close' ? `Close (heard “${e.heardAs}”)` : 'Good';
         addFx(e.word, `+${e.points} ${label}${special}`, e.grade);
         sfx(e.word.kind === 'gold' ? 'gold' : e.grade === 'perfect' ? 'perfect' : 'good');
         if (e.word.kind === 'gold') flash('gold', 'Slow time');
@@ -120,7 +121,11 @@ export default function Rush({ onClose }) {
     listening.current = true;
     session.current += 1;
     // the Sada engine scores the audio against each word on screen and its twins (pen / ben)
-    voice.current.start({ candidates: listenCandidates((game.current?.words || []).map((w) => ({ id: w.id, word: w.word }))) });
+    voice.current.start({
+      candidates: listenCandidates((game.current?.words || []).map((w) => ({ id: w.id, word: w.word }))),
+      // Judge v4: the words on screen when the answer comes (asked only when Judge v3.1 is not sure)
+      judgeTargets: () => ({ targets: (game.current?.words || []).map((w) => ({ id: w.id, word: w.word })), rivals: [] }),
+    });
   };
   const again = (ms) => {
     listening.current = false; speaking.current = false;
@@ -145,7 +150,7 @@ export default function Rush({ onClose }) {
         tech.current = 0;
         const g = game.current;
         if (g && phaseRef.current === 'play') {
-          const r = judge(g.words.map((w) => ({ id: w.id, word: w.word })), e.alts || [], e.conf || [], { acoustic: e.ac, snr: e.snr });
+          const r = judge(g.words.map((w) => ({ id: w.id, word: w.word })), e.alts || [], e.conf || [], { acoustic: e.ac, snr: e.snr, phonemes: e.pk });
           setCaption({ text: r.heard, live: false, ok: r.outcome === 'hit' });
           handle(applySpeech(g, r, session.current)); // a second callback for the same session is ignored
         }
@@ -254,6 +259,7 @@ export default function Rush({ onClose }) {
           : 'Uses your phone’s speech recognition (free). Your voice is handled by the phone’s speech service, not stored by Sada.'; })()}</p>
         <CrashReportCard />
         <SpeechPackPanel compact />
+        <AccuracyPackPanel compact />
         {support && <button className="rush-check-link" onClick={() => { crashStep('tap: speech check link'); setPhase('check'); }}>Speech check: how well does this phone understand you?</button>}
       </div>
     );

@@ -11,8 +11,7 @@ import { laneX, useFieldHeight, FallWord, FxLayer, Hearts, sizeCls } from '../co
 import {
   WORLDS, STAGES, STAGE_SPEC, STAGE_COUNT, world, stageInfo, buildStage, newStage, tickStage, judgeStage, applyStage,
   stageResult, loadProgress, saveProgress, recordStage, isUnlocked, worldUnlocked, worldStars, worldComplete, currentStage,
-  stageRecord, practiseList, nextAfter,
-} from '../lib/worlds.js';
+  stageRecord, practiseList, nextAfter, stageTargets } from '../lib/worlds.js';
 import { initialNav, navReduce } from '../lib/worldsNav.js';
 
 // Node positions on the winding path (% from the left), one per stage.
@@ -386,7 +385,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
   const handle = (events) => {
     for (const e of events) {
       if (e.type === 'hit') {
-        const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'twin' ? `Close (“${e.heardAs}”)` : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Close';
+        const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'puff' ? 'Close · add a puff of air' : e.note === 'twin' ? `Close (“${e.heardAs}”)` : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Close';
         addFx(e.word, `+${e.points} ${label}`, e.grade === 'perfect' ? 'perfect' : 'good');
         sfx(e.grade === 'perfect' ? 'perfect' : 'good');
         if (e.grade !== 'perfect') flashTip(e.word.item);
@@ -411,7 +410,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
     const g0 = game.current;
     const tg = (g0?.words || []).filter((w) => !w.decoy).map((w) => ({ id: w.id, word: w.word }));
     const rv = (g0?.words || []).filter((w) => w.decoy).map((d) => ({ word: d.word, of: d.of }));
-    voice.current.start({ candidates: listenCandidates(tg, rv) });
+    voice.current.start({ candidates: listenCandidates(tg, rv), judgeTargets: () => (game.current ? stageTargets(game.current) : { targets: [] }) });
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
   const pause = (why) => {
@@ -430,7 +429,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
         tech.current = 0;
         const g = game.current;
         if (g && phaseRef.current === 'play') {
-          const r = judgeStage(g, e.alts || [], e.conf || [], e.ac, e.snr);
+          const r = judgeStage(g, e.alts || [], e.conf || [], e.ac, e.snr, e.pk);
           setCaption({ text: r.heard, live: false, ok: r.outcome === 'hit' });
           handle(applyStage(g, r, session.current)); // a second callback for the same session is ignored
         }

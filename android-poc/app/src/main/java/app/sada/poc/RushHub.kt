@@ -90,7 +90,7 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
         android.start(sid)
     }
 
-    fun release() { stop(); mic.release(); work.post { RushEngine.release(); PhonemeProbe.release() }; worker.quitSafely() }
+    fun release() { stop(); mic.release(); work.post { RushEngine.release(); PhonemeModel.release() }; worker.quitSafely() }
 
     /** Speech check: judges a stored recording again with one engine. */
     fun replay(sid: Int, recId: String, engine: String, optsJson: String?) {
@@ -185,50 +185,92 @@ class RushHub(private val ctx: Context, val pack: SpeechPack, private val androi
             .put("speechMs", info.speechMs)
         if (ac.length() > 0) out.put("ac", ac)
         recId?.let { out.put("recId", it) }
+        // kept for Judge v4: the page may ask the accuracy pack about this recording (only when Judge v3.1 was not sure)
+        remember(sid, samples, recId, kind)
         emit(out)
-        // TEST STAGE (accuracy pack): after the verdict has been sent, so the take's result is never held up by it
+        // developer test (hidden panel): measure the phoneme model after every take, after the verdict has been sent
         recId?.let { probe(sid, samples, it, kind, a) }
     }
 
+    /* ------------------------------------------------------------------ accuracy pack (Judge v4) */
+
+    private class Heard(val samples: FloatArray, val recId: String?, val kind: String)
+    private val heard = object : LinkedHashMap<Int, Heard>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, Heard>?) = size > 4 }
+    private val runs = object : LinkedHashMap<Int, PhonemeModel.Run>() { override fun removeEldestEntry(e: MutableMap.MutableEntry<Int, PhonemeModel.Run>?) = size > 4 }
+    private fun remember(sid: Int, samples: FloatArray, recId: String?, kind: String) = synchronized(heard) { heard[sid] = Heard(samples, recId, kind) }
+
     /**
-     * Accuracy pack speed test (Speech check only, when switched on): runs the phoneme model on the same recording and
-     * stores its time, the phone's memory and its phonemes as a "probe" line with the recording. Never changes a verdict.
-     * It runs on the engine's worker, so the next take's analysis waits for it: the two models never share the CPU.
+     * Judge v4: runs the phoneme model on session [sid]'s recording and sends the page its class scores (T x 40), its
+     * own reading and the two hiss levels: { type: "phonemes", sid, ok, ms, T, em, free, hi, hf } or { ok: false, why }.
+     * On the engine's worker, so it never shares the CPU with the word recogniser. Speech check also keeps a
+     * "phonemes" line (time, phonemes, hiss) with the recording.
+     */
+    fun phonemes(sid: Int) { work.post { phonemesNow(sid) } }
+
+    private fun phonemesNow(sid: Int) {
+        val p = acc ?: return
+        val o = JSONObject().put("type", "phonemes").put("sid", sid)
+        try {
+            val h = synchronized(heard) { heard[sid] }
+            val (phoneMb, freeMb, low) = p.memory()
+            val block = if (PhonemeModel.loaded) null else AccuracyPackCore.memoryGate(phoneMb, freeMb, low)
+            when {
+                h == null -> o.put("ok", false).put("why", "no recording for this session")
+                !p.installed() -> o.put("ok", false).put("why", "accuracy pack not installed")
+                block != null -> o.put("ok", false).put("why", block)
+                !PhonemeModel.load(p.dir) -> o.put("ok", false).put("why", PhonemeModel.lastError ?: "load failed")
+                else -> {
+                    val r = synchronized(runs) { runs[sid] } ?: PhonemeModel.analyse(h.samples).also { synchronized(runs) { runs[sid] = it } }
+                    val (hi, hf) = AccuracyPackCore.hiss(h.samples)
+                    val em = JSONArray(); for (v in r.em) em.put(v)
+                    val free = JSONArray(); for (c in r.free) free.put(c)
+                    o.put("ok", true).put("ms", r.ms).put("T", r.frames).put("em", em).put("free", free)
+                    hi?.let { o.put("hi", Math.round(it * 100) / 100.0) }; hf?.let { o.put("hf", Math.round(it * 100) / 100.0) }
+                    h.recId?.let { id ->
+                        recs.append(id, JSONObject().put("type", "phonemes").put("sid", sid).put("kind", h.kind).put("at", System.currentTimeMillis())
+                            .put("engine", AccuracyPackCore.ID).put("ms", r.ms).put("frames", r.frames).put("phones", r.phones.joinToString(" "))
+                            .also { l -> hi?.let { l.put("hi", it) }; hf?.let { l.put("hf", it) } }.toString())
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            o.put("ok", false).put("why", "${e.javaClass.simpleName}: ${e.message}")
+        }
+        p.emitRaw(o)
+    }
+
+    /**
+     * Developer test (hidden Speech check panel, "Measure it after every take"): runs the phoneme model on the same
+     * recording and stores its time, the phone's memory and its phonemes as a "probe" line. Never changes a verdict.
+     * The run is kept, so a Judge v4 request for the same take does not run the model again.
      */
     private fun probe(sid: Int, samples: FloatArray, recId: String, kind: String, a: RushEngine.Analysis) {
         val p = acc ?: return
         try { if (p.probe && p.installed()) probeNow(p, sid, samples, recId, kind, a) }
-        catch (e: Throwable) { Diag.log("phonemeprobe", "probe failed: ${e.message}") } // a test must never stop Speech check
+        catch (e: Throwable) { Diag.log("phonememodel", "probe failed: ${e.message}") } // a test must never stop Speech check
     }
 
     private fun probeNow(p: AccuracyPack, sid: Int, samples: FloatArray, recId: String, kind: String, a: RushEngine.Analysis) {
         val line = JSONObject().put("type", "probe").put("sid", sid).put("kind", kind).put("at", System.currentTimeMillis())
-            .put("engine", AccuracyPackCore.ID).put("audioMs", samples.size * 1000L / SAMPLE_RATE)
+            .put("engine", AccuracyPackCore.ID).put("threads", PhonemeModel.THREADS).put("audioMs", samples.size * 1000L / SAMPLE_RATE)
             .put("sadaMs", a.asrMs + a.scoreMs)
         val (phoneMb, freeMb, low) = p.memory()
         try {
-            val block = if (PhonemeProbe.loaded) null else AccuracyPackCore.memoryGate(phoneMb, freeMb, low)
+            val block = if (PhonemeModel.loaded) null else AccuracyPackCore.memoryGate(phoneMb, freeMb, low)
             if (block != null) {
                 line.put("outcome", "skipped").put("why", block)
-            } else if (!PhonemeProbe.load(p.dir) { p.memory().second }) {
-                line.put("outcome", "load-failed").put("why", PhonemeProbe.lastError ?: "")
+            } else if (!PhonemeModel.load(p.dir)) {
+                line.put("outcome", "load-failed").put("why", PhonemeModel.lastError ?: "")
             } else {
-                val runs = PhonemeProbe.run(samples)
-                val first = runs.first()
-                // "ms"/"phones" = the 2-thread copy (as in the first test build); ms2/ms4 = each copy; first = which ran first
-                val r2 = runs.firstOrNull { it.threads == 2 } ?: first
-                line.put("outcome", "result").put("ms", r2.ms).put("frames", r2.frames).put("phones", r2.phones.joinToString(" "))
-                    .put("totalMs", a.asrMs + a.scoreMs + r2.ms).put("loadMs", PhonemeProbe.loadMs).put("first", first.threads)
-                for (r in runs) {
-                    line.put("ms${r.threads}", r.ms).put("loadMs${r.threads}", PhonemeProbe.loadMsBy[r.threads] ?: 0L)
-                    if (r.phones != r2.phones) line.put("phones${r.threads}", r.phones.joinToString(" "))
-                }
-                PhonemeProbe.secondSkipped?.let { line.put("fourThreads", "not loaded: $it") }
+                val r = PhonemeModel.analyse(samples)
+                synchronized(runs) { runs[sid] = r }
+                line.put("outcome", "result").put("ms", r.ms).put("frames", r.frames).put("phones", r.phones.joinToString(" "))
+                    .put("totalMs", a.asrMs + a.scoreMs + r.ms).put("loadMs", PhonemeModel.loadMs)
             }
         } catch (e: Throwable) {
             line.put("outcome", "error").put("why", "${e.javaClass.simpleName}: ${e.message}")
         }
-        PhonemeProbe.memoryJson(line, phoneMb, freeMb, low)
+        PhonemeModel.memoryJson(line, phoneMb, freeMb, low)
         recs.append(recId, line.toString())
         p.emitProbe(line)
     }

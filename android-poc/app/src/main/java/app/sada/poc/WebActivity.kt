@@ -458,12 +458,15 @@ class WebActivity : Activity() {
         @JavascriptInterface fun speechPackDelete() { runOnUiThread { hub.stop(); speechPack.delete() } }
         @JavascriptInterface fun speechPackSetEngine(engine: String) { speechPack.engine = engine }
         @JavascriptInterface fun speechPackWarmUp() { hub.warmUp() }
-        // ---- Accuracy pack (optional phoneme model; TEST STAGE: Speech check speed/memory measurement only) ----
+        // ---- Accuracy pack (optional phoneme model: Judge v4 second opinion; hidden Speech check speed test) ----
         @JavascriptInterface fun accuracyPackStatus(): String = accuracyPack.status().toString()
         @JavascriptInterface fun accuracyPackDownload() { accuracyPack.download() }
         @JavascriptInterface fun accuracyPackCancel() { accuracyPack.cancel() }
         @JavascriptInterface fun accuracyPackDelete() { runOnUiThread { hub.stop(); accuracyPack.delete() } }
         @JavascriptInterface fun accuracyPackSetProbe(on: Boolean) { accuracyPack.probe = on }
+        @JavascriptInterface fun accuracyPackWarmUp() { accuracyPack.warmUp() }
+        /** Judge v4: the page asks the phoneme model about session [sid]'s recording; the answer comes as a "phonemes" event. */
+        @JavascriptInterface fun rushPhonemes(sid: Int) { hub.phonemes(sid) }
         /** Evidence of the last crash (JSON, "{}" if none): stack trace, last steps, Android's exit record. */
         @JavascriptInterface fun crashReport(): String = try { CrashReport.collect(this@WebActivity).toString() } catch (e: Throwable) { "{\"error\":\"${e.javaClass.simpleName}\"}" }
         @JavascriptInterface fun crashReportClear() { CrashReport.clear(this@WebActivity) }

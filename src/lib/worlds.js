@@ -179,13 +179,20 @@ export function tickStage(g, dt, { hold = false } = {}) {
  * Judges what was heard against the words on screen (Speaking Rush's own judge, with the workbook's accepted spellings),
  * plus the twin rule: saying the decoy is Wrong, or Close for pairs the workbook marks so (sound at the end of the word).
  */
-export function judgeStage(g, alts, conf = [], acoustic, snr) {
+export function judgeStage(g, alts, conf = [], acoustic, snr, phonemes) {
   const targets = targetsOf(g).map((w) => ({ id: w.id, word: w.word, accept: w.item.accept }));
   const rivals = g.words.filter((w) => w.decoy).map((d) => {
     const t = g.words.find((w) => w.id === d.of);
     return { word: d.word, accept: d.accept, of: d.of, ifOtherHeard: t?.item.twin?.ifOtherHeard === 'close' ? 'close' : 'wrong' };
   });
-  return judge(targets, alts, conf, { rivals, acoustic, snr });
+  return judge(targets, alts, conf, { rivals, acoustic, snr, phonemes });
+}
+
+/** The words on screen and their twins, as judgeStage passes them to the judge (for the accuracy pack's request). */
+export function stageTargets(g) {
+  const targets = targetsOf(g).map((w) => ({ id: w.id, word: w.word }));
+  const rivals = g.words.filter((w) => w.decoy).map((d) => ({ word: d.word, of: d.of }));
+  return { targets, rivals };
 }
 
 export { wrongPenalty }; // shared by all modes (rush.js)

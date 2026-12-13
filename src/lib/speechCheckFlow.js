@@ -21,6 +21,8 @@ import { listenCandidates } from './pronounce.js';
 export const REVIEW_MS = 5000;
 export const NOTHING_HEARD_TRIES = 3;
 
+/** Judge v4: the lesson word and its rival, for the accuracy pack (the rival is scored in every mode, as in the bake-off). */
+export const judgeTargetsOf = (it) => ({ targets: [{ id: 1, word: it.target }], rivals: it.rival ? [{ word: it.rival, of: 1 }] : [] });
 export const candidatesOf = (it) => listenCandidates([{ id: 1, word: it.target }], it.rival ? [{ word: it.rival, of: 1 }] : []);
 
 /** The line under a card whose word to say is not the lesson word. The big word on screen is always the word to say. */
@@ -103,7 +105,7 @@ export function createCheckFlow({ items = CHECK_ITEMS, voice, native = null, use
     cur = { label, engine: useSada ? 'sada' : 'android', sessionId: null, done: false, ignored: 0 };
     st.status = 'wait'; st.prompt = ''; emit();
     cur.sessionId = v()?.start(useSada
-      ? { engine: 'sada', keep: true, candidates: candidatesOf(it), label, preRoll: false, speechGate: true }
+      ? { engine: 'sada', keep: true, candidates: candidatesOf(it), label, preRoll: false, speechGate: true, judgeTargets: () => judgeTargetsOf(it) }
       : { engine: 'android' }) ?? null;
   };
 
@@ -122,7 +124,7 @@ export function createCheckFlow({ items = CHECK_ITEMS, voice, native = null, use
   const startReview = (rec) => {
     const it = item();
     st.step = 'review'; st.status = 'done';
-    st.review = { attempt: rec, n: it.n, index: st.i, say: it.say, heard: rec.transcript, verdict: rec.verdict, holding: false };
+    st.review = { attempt: rec, n: it.n, index: st.i, say: it.say, heard: rec.transcript, verdict: rec.verdict, why4: rec.why4 ?? null, holding: false };
     emit();
     clearT(reviewTimer); reviewTimer = setT(endReview, REVIEW_MS);
   };
@@ -137,7 +139,7 @@ export function createCheckFlow({ items = CHECK_ITEMS, voice, native = null, use
     const it = item(); const r = row();
     if (e.engine === 'sada' && st.step === 'main') {
       const a = { alts: e.alts || [], ac: e.ac, snr: e.snr, mic: e.mic, asrMs: e.asrMs, refereeMs: e.refereeMs, latencyMs: e.latencyMs ?? null,
-        recId: e.recId || null, engineMode: e.engineMode ?? null };
+        recId: e.recId || null, engineMode: e.engineMode ?? null, ...(e.pk ? { pk: e.pk } : {}) };
       r.sadaRaw = a; r.sada = judgeAttempt(it, a).now;
       const rec = keep(r, { ...judgementRecord(it, c.label, a, { engine: 'sada', sessionId: e.session ?? c.sessionId }), ignoredSounds: c.ignored || 0 });
       st.last = { engine: 'Sada', heard: a.alts[0] || '', verdict: r.sada };

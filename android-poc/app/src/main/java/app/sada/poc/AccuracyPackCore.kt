@@ -14,9 +14,8 @@ import java.security.MessageDigest
  * repository's workflow and published as a GitHub Release asset; the vocabulary comes from Hugging Face at a pinned
  * revision. Every file must match the size and SHA-256 below, otherwise nothing is kept. Not in the APK.
  *
- * TEST STAGE (12 Dec 2026): only measured, never used for verdicts. Speech check can run it after each take, with 2
- * and with 4 CPU threads, and store the times and the phone's memory with the recording (a "probe" line), so the
- * phone's speed can be checked before the accuracy pack judges anything.
+ * Judge v4 (13 Dec 2026): the second opinion in every mode when Judge v3.1 is not sure. Measured on the Infinix Hot 40
+ * Pro: 0.51 s per word (median, 2 threads), the slowest 0.71 s; about 380 MB of memory.
  */
 class AccPackException(message: String) : Exception(message)
 
@@ -46,11 +45,9 @@ object AccuracyPackCore {
     const val MODEL = "model_mm_int8.onnx"
     const val VOCAB = "vocab.json"
 
-    /** Below these the phoneme model is not loaded (one copy needs about 500 MB; the test loads two, 2 and 4 cores). */
+    /** Below these the phoneme model is not loaded (it adds about 380 MB to the app; phone test 13 Dec 2026). */
     const val MIN_TOTAL_MB = 3500L
     const val MIN_AVAIL_MB = 900L
-    /** The 4-core copy is loaded only if this much memory is still free after the 2-core copy. */
-    const val MIN_AVAIL_SECOND_MB = 1500L
 
     /** Why the model must not be loaded on this phone now, or null if it may. */
     fun memoryGate(totalMb: Long, availMb: Long, lowMemory: Boolean): String? = when {
@@ -149,6 +146,144 @@ object AccuracyPackCore {
         var s = 0.0; for (v in x) s += (v - m) * (v - m); s /= x.size
         val sd = Math.sqrt(s + 1e-7)
         return FloatArray(x.size) { ((x[it] - m) / sd).toFloat() }
+    }
+
+    /* ------------------------------------------------ Judge v4: phoneme classes and the model-free hiss check */
+
+    /** The 39 phoneme classes the judge scores (phonemes.js PHONES, same order); column 39 = blank. */
+    val PHONES = listOf("AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW",
+        "B", "CH", "D", "DH", "F", "G", "HH", "JH", "K", "L", "M", "N", "NG", "P", "R", "S", "SH", "T", "TH", "V", "W", "Y", "Z", "ZH")
+    const val COLS = 40
+    /** espeak IPA tokens of each class (stress marks ignored), as in the bake-off's Python (gop.py). */
+    private val IPA = mapOf(
+        "AA" to listOf("ɑː", "ɑ"), "AE" to listOf("æ", "a"), "AH" to listOf("ʌ", "ə", "ɐ"), "AO" to listOf("ɔː", "ɔ"),
+        "AW" to listOf("aʊ"), "AY" to listOf("aɪ"), "EH" to listOf("ɛ", "e"), "ER" to listOf("ɚ", "ɜː", "ɜ"), "EY" to listOf("eɪ"),
+        "IH" to listOf("ɪ", "ᵻ", "i"), "IY" to listOf("iː", "i"), "OW" to listOf("oʊ", "o"), "OY" to listOf("ɔɪ"), "UH" to listOf("ʊ"),
+        "UW" to listOf("uː", "u"), "B" to listOf("b"), "CH" to listOf("tʃ"), "D" to listOf("d"), "DH" to listOf("ð"), "F" to listOf("f"),
+        "G" to listOf("ɡ", "g"), "HH" to listOf("h"), "JH" to listOf("dʒ"), "K" to listOf("k"), "L" to listOf("l"), "M" to listOf("m"),
+        "N" to listOf("n"), "NG" to listOf("ŋ"), "P" to listOf("p"), "R" to listOf("ɹ", "r"), "S" to listOf("s"), "SH" to listOf("ʃ"),
+        "T" to listOf("t", "ɾ", "ʔ"), "TH" to listOf("θ"), "V" to listOf("v"), "W" to listOf("w"), "Y" to listOf("j"), "Z" to listOf("z"),
+        "ZH" to listOf("ʒ"))
+    private fun unstressed(t: String) = t.replace("ˈ", "").replace("ˌ", "")
+
+    /** Token ids of each class (a token can belong to two classes, e.g. "i" to IH and IY). */
+    fun classMembers(vocab: Array<String>): Array<IntArray> = Array(PHONES.size) { c ->
+        val want = IPA.getValue(PHONES[c])
+        vocab.indices.filter { unstressed(vocab[it]) in want }.toIntArray()
+    }
+
+    /** Each token's class for the model's own reading: the first class that lists it, or -1. */
+    fun tokenClass(vocab: Array<String>, members: Array<IntArray>): IntArray {
+        val out = IntArray(vocab.size) { -1 }
+        for (c in members.indices) for (t in members[c]) if (out[t] < 0) out[t] = c
+        return out
+    }
+
+    /**
+     * The judge's input: per frame, log-softmax over all tokens, then each class = log-sum-exp of its tokens,
+     * column 39 = the blank (<pad>). Rounded to 3 decimals (row-major, T * 40 numbers).
+     */
+    fun collapse(logits: Array<FloatArray>, members: Array<IntArray>, blank: Int): DoubleArray {
+        val out = DoubleArray(logits.size * COLS)
+        for ((t, row) in logits.withIndex()) {
+            var m = Double.NEGATIVE_INFINITY
+            for (v in row) if (v > m) m = v.toDouble()
+            var sum = 0.0
+            for (v in row) sum += Math.exp(v - m)
+            val lse = m + Math.log(sum)
+            for (c in 0 until COLS - 1) {
+                val ids = members[c]
+                out[t * COLS + c] = if (ids.isEmpty()) -1e4 else {
+                    var mm = Double.NEGATIVE_INFINITY
+                    for (i in ids) if (row[i] > mm) mm = row[i].toDouble()
+                    var s = 0.0
+                    for (i in ids) s += Math.exp(row[i] - mm)
+                    round3(mm + Math.log(s) - lse)
+                }
+            }
+            out[t * COLS + COLS - 1] = round3(row[blank] - lse)
+        }
+        return out
+    }
+    private fun round3(x: Double) = Math.round(x * 1000.0) / 1000.0
+
+    /** The model's own reading as classes: most likely token per frame, repeats merged, blank and unmapped tokens dropped. */
+    fun greedyClasses(logits: Array<FloatArray>, tokenClass: IntArray, blank: Int): IntArray {
+        val out = ArrayList<Int>(); var prev = -1
+        for (row in logits) {
+            var best = 0
+            for (c in 1 until row.size) if (row[c] > row[best]) best = c
+            if (best != prev && best != blank && tokenClass[best] >= 0) out.add(tokenClass[best])
+            prev = best
+        }
+        return out.toIntArray()
+    }
+
+    /**
+     * Model-free hiss check (as hiss.py of the bake-off): level of the 4-8 kHz band just before the first voiced frame
+     * and just after the last one, relative to the loudest frame (dB). An s is a strong hiss (your s: about -4 dB),
+     * a th a weak one (your th: about -18 dB). 25 ms Hann frames every 10 ms, 512-point FFT, 16 kHz.
+     * Returns (initial, final); null where it can't be measured.
+     */
+    fun hiss(x: FloatArray): Pair<Double?, Double?> {
+        val n = 400; val hop = 160; val nfft = 512
+        if (x.size <= n) return null to null
+        val frames = (x.size - n + hop - 1) / hop
+        val win = DoubleArray(n) { 0.5 - 0.5 * Math.cos(2 * Math.PI * it / (n - 1)) }
+        val lf = DoubleArray(frames); val hf = DoubleArray(frames); val tot = DoubleArray(frames)
+        val re = DoubleArray(nfft); val im = DoubleArray(nfft)
+        for (f in 0 until frames) {
+            val o = f * hop
+            for (i in 0 until nfft) { re[i] = if (i < n) x[o + i] * win[i] else 0.0; im[i] = 0.0 }
+            fft(re, im)
+            var a = 0.0; var b = 0.0; var c = 0.0
+            for (k in 0..nfft / 2) {
+                val p = re[k] * re[k] + im[k] * im[k]
+                val hz = k * 16000.0 / nfft
+                if (hz > 100 && hz < 1000) a += p
+                if (hz > 4000) b += p
+                c += p
+            }
+            lf[f] = 10 * Math.log10(a + 1e-10); hf[f] = 10 * Math.log10(b + 1e-10); tot[f] = 10 * Math.log10(c + 1e-10)
+        }
+        val lfMax = lf.maxOrNull() ?: return null to null
+        val voiced = lf.indices.filter { lf[it] > lfMax - 12 }
+        if (voiced.isEmpty()) return null to null
+        val v0 = voiced.first(); val v1 = voiced.last(); val vm = tot.maxOrNull()!!
+        val ini = if (v0 >= 3) (maxOf(0, v0 - 30) until v0).maxOf { hf[it] } - vm else null
+        val fin = if (v1 + 3 < frames) (v1 + 1 until minOf(frames, v1 + 31)).maxOf { hf[it] } - vm else null
+        return ini to fin
+    }
+
+    /** In-place radix-2 FFT (size a power of two). */
+    fun fft(re: DoubleArray, im: DoubleArray) {
+        val n = re.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+            j = j xor bit
+            if (i < j) { var t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t }
+        }
+        var len = 2
+        while (len <= n) {
+            val ang = -2 * Math.PI / len
+            val wr = Math.cos(ang); val wi = Math.sin(ang)
+            var i = 0
+            while (i < n) {
+                var cr = 1.0; var ci = 0.0
+                for (k in 0 until len / 2) {
+                    val ur = re[i + k]; val ui = im[i + k]
+                    val vr = re[i + k + len / 2] * cr - im[i + k + len / 2] * ci
+                    val vi = re[i + k + len / 2] * ci + im[i + k + len / 2] * cr
+                    re[i + k] = ur + vr; im[i + k] = ui + vi
+                    re[i + k + len / 2] = ur - vr; im[i + k + len / 2] = ui - vi
+                    val nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr
+                }
+                i += len
+            }
+            len = len shl 1
+        }
     }
 
     /** "VmHWM" (peak) and "VmRSS" (now) of /proc/self/status in MB: the app process's real memory. */

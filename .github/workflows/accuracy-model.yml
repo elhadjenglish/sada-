@@ -105,8 +105,14 @@ jobs:
         if: steps.have.outputs.done != '1'
         run: |
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${{ steps.pin.outputs.tag }}/$ASSET"
-          sleep 10
-          curl -fsSL --retry 5 --retry-delay 10 -o check.onnx "$URL"
+          # a new release asset can take a minute or more to become public (12 Dec 2026: 404 after 10 s): retry up to 3 min
+          ok=0
+          for i in $(seq 1 12); do
+            sleep 15
+            if curl -fsSL -o check.onnx "$URL"; then ok=1; break; fi
+            echo "Not public yet (try $i of 12)"
+          done
+          [ "$ok" = 1 ] || { echo "::error::The file was uploaded but is not downloadable after 3 minutes. Run the workflow again later: it will only check."; exit 1; }
           GOT=$(sha256sum check.onnx | cut -d' ' -f1)
           [ "$GOT" = "${{ steps.pin.outputs.out }}" ] || { echo "::error::The public download has SHA-256 $GOT"; exit 1; }
           echo "Published and verified: $URL"

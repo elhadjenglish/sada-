@@ -14,9 +14,10 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../ui.jsx';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import { CHECK_ITEMS, judgeAttempt, metrics, median, judgementRecord, truthLabelable } from '../lib/speechCheck.js';
-import { createCheckFlow, candidatesOf, cardHint, storeTruth, REVIEW_MS } from '../lib/speechCheckFlow.js';
+import { createCheckFlow, candidatesOf, judgeTargetsOf, cardHint, storeTruth, REVIEW_MS } from '../lib/speechCheckFlow.js';
 import { packStatus } from '../lib/speechPack.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
+import AccuracyPackPanel from '../components/AccuracyPackPanel.jsx';
 import AccuracyProbePanel from '../components/AccuracyProbePanel.jsx';
 import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
 
@@ -49,6 +50,10 @@ function TruthPicker({ attempt, onAnswer, onTyping }) {
     </div>
   );
 }
+
+/** What Judge v4 (the accuracy pack) found, for the review line. */
+const WHY4 = { key: 'a lesson sound was clearly wrong', rival: 'the rival word', word: 'a different word', 'th-not-s': 'th, not s (no hiss)',
+  puff: 'add a puff of air on p', phonemes: 'the sounds fit the word' };
 
 export default function SpeechCheck({ onClose }) {
   const support = rushVoiceSupport();
@@ -115,7 +120,7 @@ export default function SpeechCheck({ onClose }) {
       }
       const r = todo[k];
       const it = CHECK_ITEMS.find((x) => x.n === r.n) || r;
-      sids[k] = voice.current.replay(r.sadaRaw.recId, 'sada', { candidates: candidatesOf(it) });
+      sids[k] = voice.current.replay(r.sadaRaw.recId, 'sada', { candidates: candidatesOf(it), judgeTargets: () => judgeTargetsOf(it) });
     };
     voice.current = createRushVoice((e) => {
       if (e.type !== 'result' && e.type !== 'error') return;
@@ -123,7 +128,7 @@ export default function SpeechCheck({ onClose }) {
       const it = CHECK_ITEMS.find((x) => x.n === r.n) || r;
       const recId = o.sadaRaw.recId;
       if (e.type === 'result') {
-        o.sadaRaw = { ...o.sadaRaw, alts: e.alts || [], ac: e.ac, snr: e.snr, asrMs: e.asrMs, refereeMs: e.refereeMs, engineMode: e.engineMode ?? null }; o.sada = judgeAttempt(it, o.sadaRaw).now;
+        o.sadaRaw = { ...o.sadaRaw, alts: e.alts || [], ac: e.ac, snr: e.snr, asrMs: e.asrMs, refereeMs: e.refereeMs, engineMode: e.engineMode ?? null, pk: e.pk || null }; o.sada = judgeAttempt(it, o.sadaRaw).now;
         keepAttempt(o, judgementRecord(it, origin(o), o.sadaRaw, { engine: 'sada', kind: 'recheck', sessionId: e.session ?? sids[k] ?? null }));
       } else keepAttempt(o, { ...judgementRecord(it, origin(o), { recId }, { engine: 'sada', kind: 'recheck', sessionId: e.session ?? sids[k] ?? null }), reason: `error-${e.kind}` });
       k += 1; setTimeout(go, 50);
@@ -172,6 +177,7 @@ export default function SpeechCheck({ onClose }) {
         )}
         <CrashReportCard />
         <SpeechPackPanel compact />
+        <AccuracyPackPanel compact />
         <AccuracyProbePanel />
         {support ? <button className="btn primary big rush-go" onClick={begin}>Start</button>
           : <p className="error">Speech recognition isn’t available here.</p>}
@@ -195,7 +201,7 @@ export default function SpeechCheck({ onClose }) {
         {fs.prompt && <p className="scheck-hint">{fs.prompt}</p>}
         {rv ? (
           <div className="scheck-review">
-            <p className="scheck-last">Card {rv.index + 1} · this recording: Parakeet heard “{rv.heard}” → <b>{LABEL[rv.verdict] || 'no result'}</b></p>
+            <p className="scheck-last">Card {rv.index + 1} · this recording: Parakeet heard “{rv.heard}” → <b>{LABEL[rv.verdict] || 'no result'}</b>{rv.why4 ? <span> · accuracy pack: {WHY4[rv.why4] || rv.why4}</span> : null}</p>
             <TruthPicker key={rv.attempt.attemptId} attempt={rv.attempt} onAnswer={(st, text) => f.answer(st, text)} onTyping={() => f.holdReview()} />
             <p className="fine">{rv.holding ? 'Waiting for your answer.' : `Next word in ${Math.round(REVIEW_MS / 1000)} s, or answer now.`}</p>
           </div>

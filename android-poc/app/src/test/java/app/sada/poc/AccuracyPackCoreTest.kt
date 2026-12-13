@@ -35,10 +35,6 @@ class AccuracyPackCoreTest {
         }
     }
 
-    @Test fun memoryGateForTheSecondCopy() {
-        assertTrue(AccuracyPackCore.MIN_AVAIL_SECOND_MB > AccuracyPackCore.MIN_AVAIL_MB)
-    }
-
     @Test fun realVocabularyMatchesThePinnedHashAndParses() {
         val f = res("accuracypack-vocab.json")
         val want = AccuracyPackCore.FILES.first { it.name == AccuracyPackCore.VOCAB }

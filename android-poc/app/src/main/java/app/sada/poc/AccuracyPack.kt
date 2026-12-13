@@ -12,8 +12,9 @@ import java.net.URL
  * Downloads, verifies and keeps the optional accuracy pack (see AccuracyPackCore). Separate from the speech pack:
  * its own folder, its own Download / Delete, never in the APK, never downloaded unless the learner taps Download.
  *
- * TEST STAGE: with "probe" on, Speech check measures the phoneme model after each take (PhonemeProbe); nothing else
- * uses the pack yet, so every verdict stays Judge v3.1.
+ * With the pack installed, every mode asks it for a second opinion when Judge v3.1 was not sure (Judge v4, see
+ * phonemes.js); without it, or when the phone has too little memory, every verdict is Judge v3.1. The hidden Speech
+ * check panel can also measure it after every take ("probe").
  */
 class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> Unit) {
     val dir: File get() = File(ctx.filesDir, "accuracypack/${AccuracyPackCore.ID}")
@@ -29,12 +30,15 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
         get() = prefs.getBoolean("probe", false)
         set(v) { prefs.edit().putBoolean("probe", v).apply(); emitStatus(); if (v) warmUp() }
 
+    /** Ready to judge: installed, and nothing known that stops the model from loading on this phone now. */
+    fun usable(): Boolean = installed() && PhonemeModel.lastError == null && (PhonemeModel.loaded || memory().let { (t, a, l) -> AccuracyPackCore.memoryGate(t, a, l) == null })
+
     /** Loads the phoneme model ahead of the first take (its first load takes seconds), if memory allows. */
     fun warmUp() {
-        if (!installed() || PhonemeProbe.loaded) return
+        if (!installed() || PhonemeModel.loaded) return
         val (totalMb, availMb, low) = memory()
         if (AccuracyPackCore.memoryGate(totalMb, availMb, low) != null) return
-        Thread({ PhonemeProbe.load(dir) { memory().second }; emitStatus() }, "sada-phoneme-warmup").start()
+        Thread({ PhonemeModel.load(dir); emitStatus() }, "sada-phoneme-warmup").start()
     }
 
     fun installed(): Boolean = AccuracyPackCore.looksInstalled(dir)
@@ -55,8 +59,7 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
             .put("sizeMb", total / 1048576).put("diskMb", total / 1048576)
             .put("model", AccuracyPackCore.NAME).put("error", error ?: "")
             .put("phoneMb", totalMb).put("freeMb", availMb).put("memoryBlock", AccuracyPackCore.memoryGate(totalMb, availMb, low) ?: "")
-            .put("loaded", PhonemeProbe.loaded).put("loadMs", PhonemeProbe.loadMs).put("loadError", PhonemeProbe.lastError ?: "")
-            .put("fourThreads", PhonemeProbe.secondSkipped?.let { "not loaded: $it" } ?: "")
+            .put("usable", usable()).put("loaded", PhonemeModel.loaded).put("loadMs", PhonemeModel.loadMs).put("loadError", PhonemeModel.lastError ?: "")
             .put("oldVersion", !installed() && (File(ctx.filesDir, "accuracypack").listFiles()?.any { it.name != AccuracyPackCore.ID && !it.name.endsWith(".tmp") } == true))
     }
 
@@ -64,6 +67,9 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
 
     /** One measured take, for the developer panel (the same line is stored with the recording). */
     fun emitProbe(line: JSONObject) = emit(JSONObject(line.toString()).put("type", "accprobe"))
+
+    /** Judge v4's answer for one recording ({ type: "phonemes", ... }, see RushHub.phonemes). */
+    fun emitRaw(o: JSONObject) = emit(o)
 
     fun download() {
         if (state == "downloading" || state == "verifying" || installed()) { emitStatus(); return }
@@ -76,7 +82,7 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
         }
         // an older version of the pack (e.g. the int8 file of the first test build) is removed first, to free its space
         File(ctx.filesDir, "accuracypack").listFiles()?.filter { it.name != AccuracyPackCore.ID && !it.name.endsWith(".tmp") }?.forEach { it.deleteRecursively() }
-        PhonemeProbe.reset()
+        PhonemeModel.reset()
         cancel = false; bytes = 0; error = null; state = "downloading"; emitStatus()
         Thread({
             val tmp = File(ctx.filesDir, "accuracypack/${AccuracyPackCore.ID}.tmp")
@@ -139,7 +145,7 @@ class AccuracyPack(private val ctx: Context, private val emit: (JSONObject) -> U
 
     fun delete() {
         cancel = true
-        PhonemeProbe.reset()
+        PhonemeModel.reset()
         File(ctx.filesDir, "accuracypack").deleteRecursively()
         state = "none"; bytes = 0; error = null
         emitStatus()

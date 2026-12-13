@@ -4,6 +4,7 @@ import { speakOnce } from '../lib/speech.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
 import { battleApi } from '../lib/ai.js';
 import { Icon } from '../ui.jsx';
+import { cleanPhonemes } from '../lib/phonemes.js';
 import { duelSchedule, duelLength, replayDuel, clockSample, GRACE_MS, MIN_GAP_MS, DUEL_WORDS, DISCONNECT_GRACE_MS, AC_MAX } from '../lib/battle.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import { listenCandidates } from '../lib/pronounce.js';
@@ -205,11 +206,18 @@ export default function Battle({ onClose }) {
     session.current += 1;
     const tNow = mt();
     const act = (sched.current || []).filter((w) => tNow >= w.at - 500 && tNow <= w.at + w.fallMs + GRACE_MS && !rep.current?.cleared?.has(w.i));
-    voice.current.start({ candidates: listenCandidates(act.map((w) => ({ id: w.i, word: w.word }))) });
+    voice.current.start({
+      candidates: listenCandidates(act.map((w) => ({ id: w.i, word: w.word }))),
+      // Judge v4: the words falling when the answer comes; the phoneme numbers go into the log (the server replays them)
+      judgeTargets: () => {
+        const t = mt();
+        return { targets: (sched.current || []).filter((w) => t >= w.at - 500 && t <= w.at + w.fallMs + GRACE_MS && !rep.current?.cleared?.has(w.i)).map((w) => ({ id: w.i, word: w.word })) };
+      },
+    });
   };
   const again = (ms) => { listening.current = false; speaking.current = false; clearTimeout(restartT.current); restartT.current = setTimeout(listen, ms); };
 
-  const onResult = (alts, conf, ac, snr) => {
+  const onResult = (alts, conf, ac, snr, pk) => {
     if (phaseRef.current !== 'play' || cutRef.current || !sched.current) return;
     if (answered.current === session.current) return; // a duplicate callback of the same listening session: ignored
     answered.current = session.current;
@@ -220,6 +228,8 @@ export default function Battle({ onClose }) {
     const entry = { t, alts: (alts || []).slice(0, 5).map((a) => String(a).slice(0, 80)), conf: (conf || []).slice(0, 5) };
     if (Array.isArray(ac) && ac.length) entry.ac = ac.slice(0, AC_MAX); // the Sada engine's audio scores: the server replays them too
     if (typeof snr === 'number') entry.snr = snr;
+    const ph = cleanPhonemes(pk); // Judge v4: the accuracy pack's small numbers (the server replays them too)
+    if (ph) entry.pk = ph;
     log.current = [...log.current, entry];
     persist();
     const before = rep.current?.events.length || 0;
@@ -228,7 +238,7 @@ export default function Battle({ onClose }) {
     for (const e of rep.current.events.slice(before)) {
       if (e.type === 'hit') {
         const w = sched.current[e.i];
-        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade, w);
+        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : e.note === 'puff' ? 'Close · add a puff of air' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade, w);
         sfx(e.grade === 'perfect' ? 'perfect' : 'good');
         if (w.kind === 'gold') flash('gold', '×2');
       } else if (e.type === 'wrong') {
@@ -245,7 +255,7 @@ export default function Battle({ onClose }) {
       case 'speech': speaking.current = true; speakingSince.current = Date.now(); setMic('hearing'); break;
       case 'endspeech': setMic('thinking'); break;
       case 'partial': setCaption({ text: e.text, live: true }); break;
-      case 'result': tech.current = 0; setMicTrouble(false); onResult(e.alts, e.conf, e.ac, e.snr); again(60); break;
+      case 'result': tech.current = 0; setMicTrouble(false); onResult(e.alts, e.conf, e.ac, e.snr, e.pk); again(60); break;
       case 'permission': if (e.granted) again(100); else { setMicTrouble(true); again(2000); } break;
       case 'error':
         if (e.kind === 'neutral') again(60);
