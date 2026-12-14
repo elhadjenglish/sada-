@@ -183,7 +183,7 @@ export function judgementRecord(item, label, a, { engine, kind = 'live', session
     engineMode: a.engineMode ?? null, mic: a.mic ?? null, snrDb: typeof a.snr === 'number' ? a.snr : null,
     asrMs: a.asrMs ?? null, scoreMs: a.refereeMs ?? null, latencyMs: a.latencyMs ?? null, recId: a.recId ?? null,
     // Judge v4: which judge decided, what the accuracy pack found, and its numbers (null = Judge v3.1, no pack)
-    judge: j?.detail?.judge === 'v4' ? 'v4' : 'v3.1', why4: j?.detail?.why4 ?? null, pk: a.pk ?? null,
+    judge: j?.detail?.judge === 'v4' ? 'v4' : 'v3.1', why4: j?.detail?.why4 ?? null, tip4: j?.detail?.tip4 ?? null, pk: a.pk ?? null,
   };
 }
 

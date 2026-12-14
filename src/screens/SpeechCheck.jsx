@@ -201,7 +201,7 @@ export default function SpeechCheck({ onClose }) {
         {fs.prompt && <p className="scheck-hint">{fs.prompt}</p>}
         {rv ? (
           <div className="scheck-review">
-            <p className="scheck-last">Card {rv.index + 1} · this recording: Parakeet heard “{rv.heard}” → <b>{LABEL[rv.verdict] || 'no result'}</b>{rv.why4 ? <span> · accuracy pack: {WHY4[rv.why4] || rv.why4}</span> : null}</p>
+            <p className="scheck-last">Card {rv.index + 1} · this recording: Parakeet heard “{rv.heard}” → <b>{LABEL[rv.verdict] || 'no result'}</b>{rv.why4 ? <span> · accuracy pack: {WHY4[rv.why4] || rv.why4}</span> : null}{rv.tip4 === 'puff' && rv.why4 !== 'puff' ? <span> · tip: add a puff of air on p</span> : null}</p>
             <TruthPicker key={rv.attempt.attemptId} attempt={rv.attempt} onAnswer={(st, text) => f.answer(st, text)} onTyping={() => f.holdReview()} />
             <p className="fine">{rv.holding ? 'Waiting for your answer.' : `Next word in ${Math.round(REVIEW_MS / 1000)} s, or answer now.`}</p>
           </div>

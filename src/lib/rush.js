@@ -238,7 +238,7 @@ export function applySpeech(g, result, utteranceId) {
     if (o.best !== 'perfect') o.best = h.grade;
     if (w.kind === 'gold') g.slowUntil = g.t + SLOW_MS;
     if (w.kind === 'heart') g.lives = Math.min(LIVES, g.lives + 1);
-    ev.push({ type: 'hit', word: w, grade: h.grade, note: h.note, heardAs: h.heardAs, points });
+    ev.push({ type: 'hit', word: w, grade: h.grade, note: h.note, heardAs: h.heardAs, points, ...(h.tip ? { tip: h.tip } : {}) });
     g.cleared += 1;
     if (g.cleared % WAVE_SIZE === 0) { g.wave += 1; g.bannerUntil = g.t + 1500; ev.push({ type: 'wave', wave: g.wave }); }
   }

@@ -127,7 +127,7 @@ export function replayDuel(schedule, log, upTo = Infinity) {
       score += pts;
       if (h.grade === 'perfect') perfect += 1; else good += 1;
       cleared.set(w.i, { grade: h.grade, points: pts });
-      events.push({ t: u.t, type: 'hit', i: w.i, grade: h.grade, points: pts, note: h.note, heardAs: h.heardAs });
+      events.push({ t: u.t, type: 'hit', i: w.i, grade: h.grade, points: pts, note: h.note, heardAs: h.heardAs, ...(h.tip ? { tip: h.tip } : {}) });
     }
   }
   // Missed words break the combo at the moment they land; recompute the combo as of upTo for display.

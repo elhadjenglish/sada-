@@ -235,7 +235,7 @@ export function applyStage(g, r, utteranceId) {
     g.stats[grade] += 1;
     g.results[w.item.key] = grade;
     if (w.kind === 'gold') g.slowUntil = g.t + SLOW_MS;
-    ev.push({ type: 'hit', word: w, grade, note: h.note, heardAs: h.heardAs, points });
+    ev.push({ type: 'hit', word: w, grade, note: h.note, heardAs: h.heardAs, points, ...(h.tip ? { tip: h.tip } : {}) });
   }
   return ev;
 }

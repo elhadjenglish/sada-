@@ -385,7 +385,7 @@ function StageRun({ worldId, stageNo, progress, onDone, onRetry, onNext, onMap }
   const handle = (events) => {
     for (const e of events) {
       if (e.type === 'hit') {
-        const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'puff' ? 'Close · add a puff of air' : e.note === 'twin' ? `Close (“${e.heardAs}”)` : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Close';
+        const label = e.grade === 'perfect' ? 'Perfect' : (e.note === 'puff' || e.tip === 'puff') ? 'Close · add a puff of air' : e.note === 'twin' ? `Close (“${e.heardAs}”)` : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Close';
         addFx(e.word, `+${e.points} ${label}`, e.grade === 'perfect' ? 'perfect' : 'good');
         sfx(e.grade === 'perfect' ? 'perfect' : 'good');
         if (e.grade !== 'perfect') flashTip(e.word.item);

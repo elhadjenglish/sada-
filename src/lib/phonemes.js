@@ -214,6 +214,27 @@ const pToB = (word, rival) => {
  *         'phonemes' (unsure before, the sounds fit the word: Close)
  */
 export function applyPhonemes(r, targets, opts = {}) {
+  return puffTip(judgeV4(r, targets, opts), targets, opts);
+}
+
+/**
+ * Advice only (13 Dec 2026), never a verdict: a credited answer (not Perfect) on a word with p, where the phoneme
+ * model leaned towards b (pb > 0) without a clear b, gets tip 'puff' ("add a puff of air"). Grade, points, verdict and
+ * reason are unchanged (Judge v4 is frozen).
+ */
+export const PUFF_TIP_PB = 0;
+function puffTip(res, targets, opts) {
+  const pk = opts.phonemes;
+  if (!res || !pk || pk.v !== 1 || !pk.w || res.outcome !== 'hit' || res.hits.length !== 1) return res;
+  const h = res.hits[0];
+  if (h.grade === 'perfect' || h.tip) return res;
+  const t = (targets || []).find((x) => x.id === h.id);
+  const e = t ? pk.w[norm(t.word)] : null;
+  if (!e || typeof e.pb !== 'number' || !(e.pb > PUFF_TIP_PB) || !hasPhoneme(t.word, 'P')) return res;
+  return { ...res, tip4: 'puff', hits: [{ ...h, tip: 'puff' }] };
+}
+
+function judgeV4(r, targets, opts = {}) {
   const pk = opts.phonemes;
   if (!pk || pk.v !== 1 || !pk.w || !r) return r;
   const P = { ...V4, ...(opts.v4 || {}) };
@@ -248,7 +269,7 @@ export function applyPhonemes(r, targets, opts = {}) {
     const out = v4({ outcome: 'wrong', hits: [], heard: r.heard, aim: t.id, why4: why, ...extra });
     return puffCheck(out) || out;
   };
-  const close = (why) => v4({ outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: why }], heard: r.heard, why4: why });
+  const close = (why) => v4({ outcome: 'hit', hits: [{ id: t.id, grade: 'good', note: why, ...(why === 'puff' ? { tip: 'puff' } : {}) }], heard: r.heard, why4: why });
 
   // p heard as b with no clear b (no puff of air, Arabic has no p): Close with the tip, not Wrong
   function puffCheck(w) {

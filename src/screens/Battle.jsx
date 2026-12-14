@@ -238,7 +238,7 @@ export default function Battle({ onClose }) {
     for (const e of rep.current.events.slice(before)) {
       if (e.type === 'hit') {
         const w = sched.current[e.i];
-        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : e.note === 'puff' ? 'Close · add a puff of air' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade, w);
+        addFx(w.lane, Math.min(1, (t - w.at) / w.fallMs), `+${e.points} ${e.grade === 'perfect' ? 'Perfect' : (e.note === 'puff' || e.tip === 'puff') ? 'Close · add a puff of air' : e.note === 'close' ? `Close (“${e.heardAs}”)` : 'Good'}`, e.grade, w);
         sfx(e.grade === 'perfect' ? 'perfect' : 'good');
         if (w.kind === 'gold') flash('gold', '×2');
       } else if (e.type === 'wrong') {

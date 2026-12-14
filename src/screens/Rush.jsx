@@ -93,7 +93,7 @@ export default function Rush({ onClose }) {
     for (const e of events) {
       if (e.type === 'hit') {
         const special = e.word.kind === 'gold' ? ' · slow time!' : e.word.kind === 'heart' ? ' · +1 ♥' : '';
-        const label = e.grade === 'perfect' ? 'Perfect' : e.note === 'puff' ? 'Close · add a puff of air' : e.note === 'close' ? `Close (heard “${e.heardAs}”)` : 'Good';
+        const label = e.grade === 'perfect' ? 'Perfect' : (e.note === 'puff' || e.tip === 'puff') ? 'Close · add a puff of air' : e.note === 'close' ? `Close (heard “${e.heardAs}”)` : 'Good';
         addFx(e.word, `+${e.points} ${label}${special}`, e.grade);
         sfx(e.word.kind === 'gold' ? 'gold' : e.grade === 'perfect' ? 'perfect' : 'good');
         if (e.word.kind === 'gold') flash('gold', 'Slow time');

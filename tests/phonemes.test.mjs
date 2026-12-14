@@ -157,3 +157,25 @@ test('Duel: bad or oversized phoneme numbers are dropped or refused', () => {
   assert.equal(cleanPhonemes({ v: 1, w: { pin: { k: 1, w: 1, e: 0.5, f: 1, kph: 'Q', kto: 'B' } } }).w.pin.kph, undefined);
   assert.equal(logProblem([{ t: 0, alts: ['x'], conf: [], pk: { v: 1, w: { a: { s: 'x'.repeat(5000) } } } }]), 'bad phoneme scores');
 });
+
+test('puff tip (advice only): dev R4 "Mab" for map stays Close, same reason and points, and gets "add a puff of air"', async () => {
+  const { reasonOf } = await import('../src/lib/speechCheck.js');
+  const { judge: judgeRush } = await import('../src/lib/rush.js');
+  // the real dev take (R4, 9 Dec): Parakeet heard "Map"; the phoneme model leaned to b (pb 1.22) but not clearly
+  const take = { n: 28, heard: 'Map', ac: [{ w: 'map', p: 0.516, ll: -1.9 }, { w: 'mab', p: 0.484, ll: -1.96 }], snr: 19.9,
+    pk: { v: 1, hi: -44.67, hf: -37.47, w: { map: { k: 1.22, kph: 'P', kto: 'B', pb: 1.22, w: 1.22, e: 0.667, f: 0.12 } } } };
+  const it = CHECK_ITEMS.find((x) => x.n === take.n);
+  const without = judgeAttempt(it, { alts: [take.heard], ac: take.ac, snr: take.snr });
+  const withPk = judgeAttempt(it, { alts: [take.heard], ac: take.ac, snr: take.snr, pk: take.pk });
+  assert.equal(withPk.now, without.now); assert.equal(withPk.now, 'close');
+  assert.equal(reasonOf(withPk.detail), reasonOf(without.detail));
+  assert.equal(withPk.detail.tip4, 'puff'); assert.equal(withPk.detail.hits[0].tip, 'puff');
+  // in a game: same grade and note, the tip rides along for the label
+  const t = [{ id: 1, word: 'map' }];
+  const g0 = judgeRush(t, [take.heard], [], { acoustic: take.ac, snr: take.snr });
+  const g1 = judgeRush(t, [take.heard], [], { acoustic: take.ac, snr: take.snr, phonemes: take.pk });
+  assert.equal(g1.hits[0].grade, g0.hits[0].grade); assert.equal(g1.hits[0].note, g0.hits[0].note); assert.equal(g1.hits[0].tip, 'puff');
+  // no tip when the phoneme model heard a p (pb <= 0), or on a Perfect
+  const p = { ...take.pk, w: { map: { ...take.pk.w.map, pb: -0.77, k: -0.77 } } };
+  assert.equal(judgeAttempt(it, { alts: [take.heard], ac: take.ac, snr: take.snr, pk: p }).detail.tip4, undefined);
+});

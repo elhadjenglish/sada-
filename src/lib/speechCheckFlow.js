@@ -124,7 +124,7 @@ export function createCheckFlow({ items = CHECK_ITEMS, voice, native = null, use
   const startReview = (rec) => {
     const it = item();
     st.step = 'review'; st.status = 'done';
-    st.review = { attempt: rec, n: it.n, index: st.i, say: it.say, heard: rec.transcript, verdict: rec.verdict, why4: rec.why4 ?? null, holding: false };
+    st.review = { attempt: rec, n: it.n, index: st.i, say: it.say, heard: rec.transcript, verdict: rec.verdict, why4: rec.why4 ?? null, tip4: rec.tip4 ?? null, holding: false };
     emit();
     clearT(reviewTimer); reviewTimer = setT(endReview, REVIEW_MS);
   };

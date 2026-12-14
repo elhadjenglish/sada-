@@ -1,5 +1,5 @@
 # Builds the Stage 0 wake-word test app as a DEBUG APK and offers it as a downloadable artifact.
-# No release, no private signing key, no secrets.
+# No release key. The debug key comes from the repository secret SADA_DEBUG_KEYSTORE when it exists (see below).
 #
 # Accepts the app either as the folder  android-poc/  or as the file  android-poc.zip  in the
 # repository root (easier to upload from a phone). If both exist, the zip is used.
@@ -100,6 +100,25 @@ jobs:
           path: ~/.android/debug.keystore
           key: sada-stage0-debug-keystore
 
+      # The permanent debug key (13 Dec 2026): GitHub deletes caches (7 days unused, or when the repository's caches pass
+      # 10 GB), and then the step above found no key, a new one was made, and the APK would not install over the old app.
+      # A repository secret is never deleted: Settings > Secrets and variables > Actions > SADA_DEBUG_KEYSTORE (base64 of
+      # a debug keystore: alias androiddebugkey, passwords android). Without the secret: the cached key, as before.
+      - name: Use the permanent debug signing key (secret SADA_DEBUG_KEYSTORE)
+        env:
+          KEYSTORE_B64: ${{ secrets.SADA_DEBUG_KEYSTORE }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n' | base64 -d > ~/.android/debug.keystore \
+              || { echo "::error::The secret SADA_DEBUG_KEYSTORE is not valid base64."; exit 1; }
+            keytool -list -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey >/dev/null \
+              || { echo "::error::The secret SADA_DEBUG_KEYSTORE is not a debug keystore (alias androiddebugkey, password android)."; exit 1; }
+            echo "Using the permanent debug key from the secret SADA_DEBUG_KEYSTORE."
+          else
+            echo "::warning::No secret SADA_DEBUG_KEYSTORE: using the cached debug key. If GitHub deleted that cache, this APK has a new signature and will not install over the app on your phone."
+          fi
+
       - name: Fetch sherpa-onnx (official Kotlin API + Android native libraries)
         working-directory: android-poc
         env:
@@ -142,6 +161,14 @@ jobs:
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/sada-stage0-debug-${{ github.run_number }}.apk"
           ls -la dist
+
+      # Same fingerprint as the last build = the new APK installs over the old app (your data stays).
+      - name: Signing key fingerprint
+        if: success()
+        run: |
+          FP=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | sed -n 's/^[[:space:]]*SHA256: //p')
+          echo "Signing key SHA-256: $FP"
+          { echo "### Signing key"; echo "SHA-256: \`$FP\`"; echo "Same as the last build = installs over the old app."; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload APK as a downloadable artifact
         uses: actions/upload-artifact@v4

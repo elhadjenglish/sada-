@@ -16,6 +16,10 @@
 >   the model-free hiss check finds no s-like hiss where the th is (quieter than -14 dB); unaspirated p (no clear b:
 >   phoneme b-score < 4 and recogniser b-over-p < 5) = **Close, "add a puff of air"**; Unclear becomes Close when the
 >   sounds fit the word; noisy recordings never become Wrong.
+> - **Puff tip (13 Dec, advice only):** when a word with p is already Close for another reason and the phoneme model
+>   leaned towards b (b-score > 0), the label adds "add a puff of air" (`tip4` / hit `tip`). It never changes the
+>   verdict, reason or points: 682 recorded takes compared, 0 differences; the tip appears on 17 (e.g. "Mab" for map).
+> - **Judge frozen** at these thresholds after the phone test of 13 Dec; change them only with a new labelled round.
 > - **Duel:** each log entry may carry `pk` (cleanPhonemes: at most 8 words, rounded numbers); the server replays it.
 > - **Measured offline** on the labelled Speech check exports (Judge v3.1 -> Judge v4; ChatGPT voice separately):
 >
