@@ -6,9 +6,40 @@ import { speakOnce } from '../lib/speech.js';
 import { Icon, Sheet, Ar, toast } from '../ui.jsx';
 import { highlight } from './Today.jsx';
 import Wallpaper from './Wallpaper.jsx';
+import { ProgressBar } from './Today.jsx';
+import { PRACTICE_MIN_WORDS } from '../lib/nav.js';
 
 const FILTERS = ['all', 'new', 'learning', 'review', 'mastered', 'struggling'];
-const FILTER_LABEL = { all: 'All', struggling: 'Struggling', ...STATUS_LABEL };
+const FILTER_LABEL = { all: 'الكل', new: 'جديدة', learning: 'أتعلّمها', review: 'للمراجعة', mastered: 'أتقنتها', struggling: 'أتعثّر فيها' };
+const STATUS_AR = { new: 'جديدة', learning: 'أتعلّمها', review: 'للمراجعة', mastered: 'أتقنتها' };
+
+/** The two cards under the collection: vocabulary practice (opens at PRACTICE_MIN_WORDS words) and the wallpaper. */
+function WordCards({ count, go, onWallpaper }) {
+  const open = count >= PRACTICE_MIN_WORDS;
+  return (
+    <>
+      <button className="card words-card" onClick={() => (open ? go('practice') : go('listen'))}>
+        <span className="row gap">
+          <span className={`speak-ico ${open ? 'plum' : 'grey'}`} aria-hidden="true"><Icon name={open ? 'practice' : 'words'} size={20} /></span>
+          <span className="words-card-text">
+            <span className="h3">تدرّب على كلماتك</span>
+            <span className="small muted">{open ? 'تمارين مبنية على كلماتك أنت' : `تمارين مبنية على كلماتك · تُفتح بعد ${PRACTICE_MIN_WORDS} كلمات`}</span>
+          </span>
+        </span>
+        {!open && <ProgressBar value={count / PRACTICE_MIN_WORDS} />}
+      </button>
+      <button className="card words-card" onClick={onWallpaper}>
+        <span className="row gap">
+          <span className="speak-ico sun" aria-hidden="true"><Icon name="today" size={20} /></span>
+          <span className="words-card-text">
+            <span className="h3">خلفية من كلماتك</span>
+            <span className="small muted">اجعل كلماتك خلفية لهاتفك لتراها كل يوم</span>
+          </span>
+        </span>
+      </button>
+    </>
+  );
+}
 
 export default function Words({ go }) {
   const s = useStore();
@@ -31,39 +62,41 @@ export default function Words({ go }) {
 
   if (s.words.length === 0) {
     return (
-      <div className="screen">
-        <header className="top"><h1 className="h1">Words</h1></header>
-        <div className="empty-state">
-          <p className="h3">Your collection starts in your ears.</p>
-          <p className="muted">Open an episode and tap a word you don’t know. Its meaning, the sentence you heard it in, and where it came from all land here.</p>
-          <button className="btn primary" onClick={() => go('listen')}>Open an episode</button>
-          <button className="btn secondary" onClick={() => setWp(true)}>Wallpaper</button>
-        </div>
+      <div className="screen ar-ui" dir="rtl" lang="ar">
+        <header className="top row"><h1 className="h1 grow">كلماتي</h1><span className="small muted">0 كلمة</span></header>
+        <section className="card words-empty">
+          <span className="speak-ico plum big" aria-hidden="true"><Icon name="listen" size={32} /></span>
+          <p className="h3">مجموعتك تبدأ من أذنيك</p>
+          <p className="muted">افتح حلقة واضغط على كلمة لا تعرفها. معناها، والجملة التي سمعتها فيها، ستُحفظ هنا.</p>
+          <button className="btn primary" onClick={() => go('listen')}>افتح حلقة</button>
+        </section>
+        <WordCards count={0} go={go} onWallpaper={() => setWp(true)} />
       </div>
     );
   }
 
   return (
-    <div className="screen">
-      <header className="top row"><h1 className="h1 grow">Words <span className="count">{s.words.length}</span></h1><button className="btn secondary small" onClick={() => setWp(true)}>Wallpaper</button></header>
+    <div className="screen ar-ui" dir="rtl" lang="ar">
+      <header className="top row"><h1 className="h1 grow">كلماتي <span className="count">{s.words.length}</span></h1></header>
+      <WordCards count={s.words.length} go={go} onWallpaper={() => setWp(true)} />
       <label className="search">
         <Icon name="search" size={18} />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search your words" aria-label="Search your words" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ابحث في كلماتك" aria-label="ابحث في كلماتك" />
       </label>
-      <div className="chips scroll" role="group" aria-label="Filter words">
+      <div className="chips scroll" role="group" aria-label="تصفية الكلمات">
         {FILTERS.map((k) => (
           <button key={k} className={`chip ${f === k ? 'on' : ''}`} onClick={() => setF(k)} aria-pressed={f === k}>{FILTER_LABEL[k]}</button>
         ))}
       </div>
       {list.length === 0 ? (
-        <p className="muted empty">No words here yet.</p>
+        <p className="muted empty">لا توجد كلمات هنا بعد.</p>
       ) : (
         <ul className="word-list">
           {list.map((w) => {
             const st = statusOf(w);
             return (
               <li key={w.id}>
-                <button className="word-row" onClick={() => setOpenId(w.id)}>
+                <button className="word-row" dir="ltr" onClick={() => setOpenId(w.id)}>
                   <span className={`dot st-${st}`} aria-hidden="true" />
                   <span className="wr-main">
                     <span className="wr-word">{w.word}{w.kind === 'phrase' && <span className="flag">phrase</span>}{isStruggling(w) && <span className="flag">asked {w.asks}×</span>}</span>
@@ -71,7 +104,7 @@ export default function Words({ go }) {
                       {lang !== 'en' && w.meaning_ar ? <Ar>{w.meaning_ar}</Ar> : w.meaning_en}
                     </span>
                   </span>
-                  <span className="small muted">{STATUS_LABEL[st]}</span>
+                  <span className="small muted ar">{STATUS_AR[st]}</span>
                 </button>
               </li>
             );

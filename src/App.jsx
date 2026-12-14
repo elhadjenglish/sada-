@@ -8,15 +8,11 @@ import Today from './screens/Today.jsx';
 import Listen from './screens/Listen.jsx';
 import Words from './screens/Words.jsx';
 import Practice from './screens/Practice.jsx';
+import Speak from './screens/Speak.jsx';
 import Settings from './screens/Settings.jsx';
 import CrashReportCard from './components/CrashReportCard.jsx';
 
-const TABS = [
-  { id: 'today', label: 'Today', icon: 'today' },
-  { id: 'listen', label: 'Listen', icon: 'listen' },
-  { id: 'words', label: 'Words', icon: 'words' },
-  { id: 'practice', label: 'Practice', icon: 'practice' },
-];
+import { TABS, tabOf } from './lib/nav.js';
 
 export default function App() {
   const s = useStore();
@@ -63,15 +59,16 @@ export default function App() {
             {tab === 'today' && <Today go={go} openSettings={() => setSettingsOpen(true)} />}
             {tab === 'listen' && <Listen episodeId={episodeId} setEpisodeId={setEpisodeId} go={go} />}
             {tab === 'words' && <Words go={go} />}
+            {tab === 'speak' && <Speak go={go} />}
             {tab === 'practice' && <Practice go={go} />}
           </>
         )}
       </main>
       {!inPlayer && (
-        <nav className="tabbar" aria-label="Main">
+        <nav className="tabbar ar-ui" dir="rtl" lang="ar" aria-label="التبويبات">
           {TABS.map((t) => (
-            <button key={t.id} className={`tab ${tab === t.id && !settingsOpen ? 'on' : ''}`} onClick={() => go(t.id)}
-              aria-current={tab === t.id && !settingsOpen ? 'page' : undefined}>
+            <button key={t.id} className={`tab ${tabOf(tab) === t.id && !settingsOpen ? 'on' : ''}`} onClick={() => go(t.id)}
+              aria-current={tabOf(tab) === t.id && !settingsOpen ? 'page' : undefined}>
               <Icon name={t.icon} />
               <span>{t.label}</span>
             </button>

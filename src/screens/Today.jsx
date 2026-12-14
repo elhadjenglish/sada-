@@ -2,13 +2,16 @@ import React, { useMemo, useState } from 'react';
 import { useStore, update, todayKey, streakOf, gradeWord, logActivity } from '../lib/store.js';
 import { statusOf, isDue, isStruggling } from '../lib/srs.js';
 import { EPISODES, levelDistance } from '../lib/episodes.js';
-import { Icon, Ar, LevelTag } from '../ui.jsx';
+import { Icon, Ar } from '../ui.jsx';
 import { speakOnce } from '../lib/speech.js';
+import { worldsPosition } from '../lib/nav.js';
 
 function greeting() {
   const h = new Date().getHours();
-  return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+  return h < 12 ? 'صباح الخير' : 'مساء الخير';
 }
+const AR_DATE = { weekday: 'long', day: 'numeric', month: 'long', numberingSystem: 'latn' };
+export const daysAr = (n) => (n === 0 ? '0 أيام' : n === 1 ? 'يوم واحد' : n === 2 ? 'يومان' : n >= 3 && n <= 10 ? `${n} أيام` : `${n} يوماً`);
 
 export default function Today({ go, openSettings }) {
   const s = useStore();
@@ -30,63 +33,80 @@ export default function Today({ go, openSettings }) {
   const counts = words.reduce((acc, w) => { acc[statusOf(w, now)]++; return acc; }, { new: 0, learning: 0, review: 0, mastered: 0 });
   const struggling = words.filter(isStruggling).slice(0, 6);
 
+  const pos = worldsPosition();
+  const listenEp = continueEp || suggestion;
+  const listenedToday = Object.values(progress).some((p) => p.updatedAt && todayKey(new Date(p.updatedAt)) === todayKey());
+  const reviewedToday = words.length > 0 && due.length === 0;
+
   return (
-    <div className="screen">
+    <div className="screen ar-ui" dir="rtl" lang="ar">
       <header className="top">
         <div>
-          <p className="muted small">{new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-          <h1 className="h1">{greeting()}{profile.name ? `, ${profile.name}` : ''}</h1>
+          <p className="muted small">{new Date().toLocaleDateString('ar-DZ', AR_DATE)}</p>
+          <h1 className="h1">{greeting()}{profile.name ? `، ${profile.name}` : ''}</h1>
         </div>
-        <button className="icon-btn" onClick={openSettings} aria-label="Settings"><Icon name="settings" /></button>
+        <button className="icon-btn" onClick={openSettings} aria-label="الإعدادات"><Icon name="settings" /></button>
       </header>
 
       <WeekStrip activity={activity} streak={streak} />
 
-      {showReview && <QuickReview words={due} lang={profile.explainLang} />}
+      <section className="card today-hero">
+        <span className="small speak-dim">تحدّي اليوم · دقيقتان</span>
+        <span className="today-hero-title">قل الكلمات قبل أن تسقط</span>
+        <span className="small speak-dim">العالم {pos.worldNo} · المرحلة {pos.stage}. صدى يسمعك ويقول لك فوراً إن كان نطقك صحيحاً.</span>
+        <button className="today-mic" onClick={() => go('speak')} aria-label="ابدأ التدرّب على النطق"><Icon name="mic" size={32} /></button>
+        <span className="today-mic-label">اضغط وتكلّم</span>
+      </section>
 
-      {continueEp ? (
-        <button className="card ep-card hero-ep" onClick={() => go('listen', { episodeId: continueEp.id })}>
-          <span className="muted small">Continue listening</span>
-          <span className="ep-title">{continueEp.title}</span>
-          <ProgressBar value={(lastEp[1].idx || 0) / Math.max(1, lastEp[1].total || 1)} />
-        </button>
-      ) : suggestion ? (
-        <button className="card ep-card hero-ep" onClick={() => go('listen', { episodeId: suggestion.id })}>
-          <span className="muted small">Start here · {suggestion.minutes} min</span>
-          <span className="ep-title">{suggestion.title}</span>
-          <span className="ep-blurb">{suggestion.blurb}</span>
-          <span className="row gap"><LevelTag level={suggestion.level} /><span className="btn-inline"><Icon name="play" size={16} fill /> Listen</span></span>
-        </button>
-      ) : null}
+      {showReview && <div dir="ltr" lang="en"><QuickReview words={due} lang={profile.explainLang} /></div>}
 
       <section className="block">
-        <div className="row between">
-          <h2 className="h3">Your words</h2>
-          {words.length > 0 && <button className="link" onClick={() => go('words')}>See all</button>}
-        </div>
-        {words.length === 0 ? (
-          <p className="muted">Nothing caught yet. Play an episode and tap any word you don’t know; it lands here.</p>
-        ) : (
-          <>
-            <div className="statline">
-              <Stat n={counts.new} label="new" tone="plum" />
-              <Stat n={counts.learning} label="learning" tone="ink" />
-              <Stat n={counts.review} label="to review" tone="sun" />
-              <Stat n={counts.mastered} label="mastered" tone="mint" />
-            </div>
-            {struggling.length > 0 && (
-              <div className="struggle">
-                <p className="small muted">Keep coming back to you</p>
-                <div className="chips">
-                  {struggling.map((w) => <span key={w.id} className="chip caught">{w.word}</span>)}
-                </div>
-                <button className="btn secondary" onClick={() => go('practice')}>Practice these</button>
-              </div>
-            )}
-          </>
-        )}
+        <h2 className="h3">خطة اليوم</h2>
+        <ul className="plan">
+          <li><PlanRow done={listenedToday} title={continueEp ? 'تابع الاستماع' : 'استمع لحلقة'}
+            sub={listenEp ? <><span dir="ltr">{listenEp.title}</span>{listenEp.minutes ? ` · ${listenEp.minutes} د` : ''}</> : 'اختر حلقة'}
+            onClick={() => go('listen', listenEp ? { episodeId: listenEp.id } : {})} /></li>
+          <li><PlanRow done={false} title="تدرّب على النطق" sub={`العالم ${pos.worldNo} · المرحلة ${pos.stage} · 5 د`} onClick={() => go('speak')} /></li>
+          <li><PlanRow done={reviewedToday} title="راجع كلماتك"
+            sub={words.length === 0 ? 'ستظهر هنا بعد أن تجمع أول كلمة' : due.length ? `${due.length} كلمات حان وقت مراجعتها` : 'لا شيء للمراجعة الآن'}
+            onClick={() => go('words')} /></li>
+        </ul>
       </section>
+
+      {words.length > 0 && (
+        <section className="block">
+          <div className="row between">
+            <h2 className="h3">كلماتك</h2>
+            <button className="link" onClick={() => go('words')}>عرض الكل</button>
+          </div>
+          <div className="statline">
+            <Stat n={counts.new} label="جديدة" tone="plum" />
+            <Stat n={counts.learning} label="أتعلّمها" tone="ink" />
+            <Stat n={counts.review} label="للمراجعة" tone="sun" />
+            <Stat n={counts.mastered} label="أتقنتها" tone="mint" />
+          </div>
+          {struggling.length > 0 && (
+            <div className="struggle">
+              <p className="small muted">كلمات تعود إليك كثيراً</p>
+              <div className="chips" dir="ltr">
+                {struggling.map((w) => <span key={w.id} className="chip caught">{w.word}</span>)}
+              </div>
+              <button className="btn secondary" onClick={() => go('practice')}>تدرّب عليها</button>
+            </div>
+          )}
+        </section>
+      )}
     </div>
+  );
+}
+
+function PlanRow({ done, title, sub, onClick }) {
+  return (
+    <button className="plan-row" onClick={onClick}>
+      <span className={`plan-check ${done ? 'on' : ''}`} aria-hidden="true">{done && <Icon name="check" size={16} />}</span>
+      <span className="plan-text"><span className="plan-title">{title}{done ? <span className="sr-only"> (تم)</span> : null}</span><span className="small muted">{sub}</span></span>
+      <Icon name="back" size={18} />
+    </button>
   );
 }
 
@@ -102,7 +122,7 @@ function WeekStrip({ activity, streak }) {
   const days = [...Array(7)].map((_, i) => {
     const d = new Date();
     d.setDate(d.getDate() - (6 - i));
-    return { k: todayKey(d), label: d.toLocaleDateString('en-GB', { weekday: 'narrow' }), today: i === 6 };
+    return { k: todayKey(d), label: d.toLocaleDateString('ar-DZ', { weekday: 'narrow' }), today: i === 6 };
   });
   return (
     <div className="week">
@@ -113,7 +133,7 @@ function WeekStrip({ activity, streak }) {
           </span>
         ))}
       </div>
-      <span className="streak"><Icon name="flame" size={18} fill />{streak} day{streak === 1 ? '' : 's'}</span>
+      <span className="streak"><Icon name="flame" size={18} fill />{daysAr(streak)}</span>
     </div>
   );
 }

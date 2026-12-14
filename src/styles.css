@@ -764,3 +764,52 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .scheck-review { display: flex; flex-direction: column; align-items: center; gap: 8px; width: 100%; max-width: 420px; }
 .scheck-opt { display: flex; gap: 8px; align-items: flex-start; max-width: 420px; color: rgba(255,255,255,.85); font-size: 14px; text-align: left; }
 .scheck-opt input { margin-top: 3px; }
+
+/* ---------- Arabic interface (RTL): the four tabs ---------- */
+.ar-ui, .ar-ui .h1, .ar-ui .h2, .ar-ui .h3, .ar-ui .btn, .ar-ui .chip, .ar-ui input, .ar-ui .link, .tabbar.ar-ui .tab { font-family: var(--arabic); letter-spacing: 0; }
+.ar-ui .h1 { font-size: 30px; line-height: 1.3; }
+.ar-ui .h2 { line-height: 1.45; }
+.ar-ui .h3 { line-height: 1.45; }
+.ar-ui [lang="en"], .ar-ui .ep-title, .ar-ui .wr-word, .ar-ui .chip[dir="ltr"] { font-family: var(--display); }
+.ar-ui .ep-blurb[lang="en"], .ar-ui .word-row { font-family: var(--body); }
+.ar-ui .chips.scroll { direction: rtl; }
+.ar-ui .ep-title[dir="ltr"], .ar-ui .ep-blurb[dir="ltr"] { text-align: right; }
+.flip { display: inline-grid; transform: scaleX(-1); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.speak-worlds, .today-hero { background: #241C45; color: #FFFFFF; border-color: transparent; }
+.speak-worlds .h2 { color: #FFFFFF; }
+.speak-dim { color: #D4CDF0; }
+.speak-worlds .pbar { background: #3A3163; }
+.speak-worlds .pbar > span { background: #FFD166; }
+.speak-go { background: #FFD166; color: #241C45; }
+.speak-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.speak-mode { text-align: right; align-items: flex-start; gap: 8px; }
+.speak-ico { width: 40px; height: 40px; border-radius: 12px; display: inline-grid; place-items: center; flex-shrink: 0; }
+.speak-ico.big { width: 72px; height: 72px; border-radius: 50%; }
+.speak-ico.plum { background: var(--plum-soft); color: var(--plum); }
+.speak-ico.sun { background: var(--sun-soft); color: var(--sun-ink); }
+.speak-ico.grey { background: var(--line); color: var(--mute); }
+.speak-ok { display: flex; align-items: center; gap: 6px; color: var(--mint); margin: 0; }
+
+.today-hero { align-items: center; text-align: center; gap: 8px; }
+.today-hero .speak-dim:first-child { align-self: stretch; text-align: right; }
+.today-hero-title { font-family: var(--arabic); font-size: 24px; font-weight: 700; line-height: 1.4; }
+.today-mic { width: 76px; height: 76px; border-radius: 50%; background: #FFD166; color: #241C45; display: grid; place-items: center; margin-top: 6px; transition: transform .12s ease; }
+.today-mic:active { transform: scale(.94); }
+.today-mic-label { font-weight: 700; color: #FFD166; font-size: 15px; }
+
+.plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.plan-row { width: 100%; display: flex; align-items: center; gap: 12px; text-align: right; background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 12px 14px; min-height: 60px; color: var(--ink); }
+.plan-row > svg { color: var(--mute); flex-shrink: 0; }
+.plan-check { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line); flex-shrink: 0; display: grid; place-items: center; }
+.plan-check.on { background: var(--mint); border-color: var(--mint); color: #FFFFFF; }
+.plan-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.plan-title { font-weight: 700; font-size: 16px; }
+
+.words-empty { align-items: center; text-align: center; padding: 24px 20px; }
+.words-card { text-align: right; gap: 10px; color: var(--ink); }
+.words-card-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.tip-line { display: flex; align-items: center; gap: 8px; margin: 0; background: var(--sun-soft); color: var(--sun-ink); border-radius: 14px; padding: 10px 12px; line-height: 1.6; }
+.tip-line svg { flex-shrink: 0; }
+.about-line { display: block; margin: 24px auto 8px; color: var(--mute); font-size: 14px; padding: 12px; min-height: 44px; }

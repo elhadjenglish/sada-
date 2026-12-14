@@ -1,14 +1,24 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { useStore, setSettings, setProfile, resetAll, storageWorks } from '../lib/store.js';
 import { LEVELS } from '../lib/episodes.js';
 import { pingAI } from '../lib/ai.js';
 import { nativeAvailable, nativeOpenDiagnostics, nativeAddCaptureTile } from '../lib/native.js';
-import { Icon, Spinner } from '../ui.jsx';
+import { Icon, Spinner, toast } from '../ui.jsx';
+import { devMode, setDevMode, countTap } from '../lib/nav.js';
 
 export default function Settings({ onClose }) {
   const s = useStore();
   const { profile, settings } = s;
   const [check, setCheck] = useState(null);
+  const taps = useRef({ taps: 0, at: 0 });
+  // Developer tools (Speech check) stay hidden from learners: 7 quick taps on the "about" line show or hide them.
+  const tapAbout = () => {
+    taps.current = countTap(taps.current);
+    if (!taps.current.toggled) return;
+    const on = !devMode();
+    setDevMode(on);
+    toast(on ? 'وضع المطوّر مفعّل: Speech check ظاهر في «لعب حر».' : 'وضع المطوّر مُطفأ.');
+  };
 
   const test = async () => {
     setCheck({ busy: true });
@@ -98,6 +108,7 @@ export default function Settings({ onClose }) {
           <button className="btn ghost grow danger-text" onClick={() => { if (confirm('Delete all words, progress and settings on this device?')) resetAll(); }}>Delete everything</button>
         </div>
       </section>
+      <button className="about-line ar" dir="rtl" lang="ar" onClick={tapAbout}>صدى · تعلّم الإنجليزية بأذنيك وصوتك</button>
     </div>
   );
 }

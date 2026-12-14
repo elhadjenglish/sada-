@@ -8,6 +8,7 @@ import {
 } from '../lib/rush.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import SpeechCheck from './SpeechCheck.jsx';
+import { devMode } from '../lib/nav.js';
 import SpeechPackPanel from '../components/SpeechPackPanel.jsx';
 import AccuracyPackPanel from '../components/AccuracyPackPanel.jsx';
 import CrashReportCard, { crashStep } from '../components/CrashReportCard.jsx';
@@ -260,7 +261,7 @@ export default function Rush({ onClose }) {
         <CrashReportCard />
         <SpeechPackPanel compact />
         <AccuracyPackPanel compact />
-        {support && <button className="rush-check-link" onClick={() => { crashStep('tap: speech check link'); setPhase('check'); }}>Speech check: how well does this phone understand you?</button>}
+        {support && devMode() && <button className="rush-check-link" onClick={() => { crashStep('tap: speech check link'); setPhase('check'); }}>Speech check: how well does this phone understand you?</button>}
       </div>
     );
   }

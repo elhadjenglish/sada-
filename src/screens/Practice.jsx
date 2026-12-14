@@ -7,10 +7,6 @@ import { speakOnce } from '../lib/speech.js';
 import { recordingSupported, startRecording, micMessage } from '../lib/recorder.js';
 import { Icon, Ar, Bi, Spinner, toast, DemoTag } from '../ui.jsx';
 import { ProgressBar } from './Today.jsx';
-import Rush from './Rush.jsx';
-import Battle from './Battle.jsx';
-import Worlds from './Worlds.jsx';
-import { loadRushStats } from '../lib/rush.js';
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -24,23 +20,21 @@ export default function Practice({ go }) {
   const [exSource, setExSource] = useState(null);
   const results = useRef({});
   const lang = 'en'; // Practice is for learning English: always English, whatever the explanation language
-  const [rush, setRush] = useState(false);
   const targets = useMemo(() => pickTargets(s.words.filter((w) => w.kind !== 'phrase'), 6), [phase === 'start' ? s.words : null]); // eslint-disable-line
 
-  if (rush === 'worlds') return <Worlds onClose={() => setRush(false)} onFreePlay={() => setRush('solo')} onDuel={() => setRush('duel')} />;
-  if (rush === 'duel') return <Battle onClose={() => setRush(false)} />;
-  if (rush) return <Rush onClose={() => setRush(false)} />;
-
+  // Vocabulary practice lives in كلماتي (Speaking Rush moved to تكلّم).
   if (s.words.length === 0) {
     return (
-      <div className="screen">
-        <header className="top"><h1 className="h1">Practice</h1></header>
+      <div className="screen ar-ui" dir="rtl" lang="ar">
+        <header className="top">
+          <button className="icon-btn" onClick={() => go('words')} aria-label="رجوع"><span className="flip"><Icon name="back" /></span></button>
+          <h1 className="h1 grow">تدرّب على كلماتك</h1>
+        </header>
         <div className="empty-state">
-          <p className="h3">Practice is built from your words.</p>
-          <p className="muted">There are no fixed lessons here. Catch a few words while listening, and Sada writes exercises around exactly those words.</p>
-          <button className="btn primary" onClick={() => go('listen')}>Catch your first words</button>
+          <p className="h3">التمارين مبنية على كلماتك أنت.</p>
+          <p className="muted">لا توجد دروس ثابتة هنا. اجمع بعض الكلمات أثناء الاستماع، وسيكتب صدى تمارين حولها بالضبط.</p>
+          <button className="btn primary" onClick={() => go('listen')}>اجمع أول كلماتك</button>
         </div>
-        <RushEntry onWorlds={() => setRush('worlds')} onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
       </div>
     );
   }
@@ -136,36 +130,23 @@ export default function Practice({ go }) {
   }
 
   return (
-    <div className="screen">
-      <header className="top"><h1 className="h1">Practice</h1></header>
+    <div className="screen ar-ui" dir="rtl" lang="ar">
+      <header className="top">
+        <button className="icon-btn" onClick={() => go('words')} aria-label="رجوع"><span className="flip"><Icon name="back" /></span></button>
+        <h1 className="h1 grow">تدرّب على كلماتك</h1>
+      </header>
       <section className="card">
-        <p className="h3">Your next session</p>
-        <p className="muted small">Chosen from what’s due, what keeps tripping you up, and what you caught recently.</p>
-        <div className="chips">
+        <p className="h3">جلستك القادمة</p>
+        <p className="muted small">اخترناها من الكلمات التي حان وقت مراجعتها، والتي تتعثّر فيها، والتي جمعتها مؤخراً.</p>
+        <div className="chips" dir="ltr">
           {targets.map((w) => <span key={w.id} className={`chip ${isStruggling(w) ? 'caught' : ''}`}>{w.word}</span>)}
         </div>
-        {error && <p className="error" role="alert">{error}</p>}
-        <button className="btn primary big" onClick={() => start(true)}>Start personal session</button>
-        <button className="btn ghost wide" onClick={() => start(false)}>Quick drill (offline)</button>
+        {error && <p className="error" role="alert" dir="auto">{error}</p>}
+        <button className="btn primary big" onClick={() => start(true)}>ابدأ جلسة شخصية</button>
+        <button className="btn ghost wide" onClick={() => start(false)}>تمرين سريع (بدون إنترنت)</button>
       </section>
-      <RushEntry onWorlds={() => setRush('worlds')} onPlay={() => setRush('solo')} onDuel={() => setRush('duel')} />
-      <p className="fine">Personal sessions mix meaning, context, gap-fill, sentence building, translation, explaining in your own words, and saying the word aloud. Open answers are judged by meaning, so there’s more than one right way to say it.</p>
+      <p className="fine">الجلسة الشخصية تمزج المعنى والسياق وملء الفراغ وبناء الجمل والترجمة والشرح بكلماتك ونطق الكلمة بصوت مسموع. الإجابات المفتوحة تُقيَّم حسب المعنى، فهناك أكثر من طريقة صحيحة لقولها.</p>
     </div>
-  );
-}
-
-function RushEntry({ onWorlds, onPlay, onDuel }) {
-  const best = loadRushStats().best;
-  return (
-    <section className="card rush-card-entry">
-      <p className="h3">Speaking Rush</p>
-      <p className="muted small">Words fall. Say them before they land. Three worlds of everyday English and tricky sounds{best ? ` · free play best ${best}` : ''}.</p>
-      <button className="btn primary big wide" onClick={onWorlds}>Worlds</button>
-      <div className="row" style={{ gap: 8 }}>
-        <button className="btn big grow rush-duel-btn" onClick={onPlay}>Free play</button>
-        <button className="btn big grow rush-duel-btn" onClick={onDuel}>Duel a player</button>
-      </div>
-    </section>
   );
 }
 

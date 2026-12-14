@@ -24,6 +24,9 @@ export default function Listen({ episodeId, setEpisodeId, go }) {
 
 /* ---------------- Library ---------------- */
 
+const CAT_AR = { 'Daily life': 'حياة يومية', Travel: 'سفر', Work: 'عمل', Culture: 'ثقافة', Science: 'علوم', Stories: 'قصص' };
+const minutesAr = (n) => (n === 1 ? 'دقيقة' : n === 2 ? 'دقيقتان' : n >= 3 && n <= 10 ? `${n} دقائق` : `${n} دقيقة`);
+
 function Library({ onOpen }) {
   const s = useStore();
   const [q, setQ] = useState('');
@@ -40,25 +43,26 @@ function Library({ onOpen }) {
   }, [s.customEpisodes, q, lv, myLevel]);
 
   return (
-    <div className="screen">
+    <div className="screen ar-ui" dir="rtl" lang="ar">
       <header className="top">
-        <h1 className="h1">Listen</h1>
-        <button className="btn secondary small" onClick={() => setAdding(true)}><Icon name="plus" size={18} /> Add episode</button>
+        <h1 className="h1">استمع</h1>
+        <button className="btn secondary small" onClick={() => setAdding(true)}><Icon name="plus" size={18} /> أضف حلقة</button>
       </header>
       <label className="search">
         <Icon name="search" size={18} />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search episodes" aria-label="Search episodes" />
+        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="ابحث عن حلقة" aria-label="ابحث عن حلقة" />
       </label>
-      <div className="chips scroll" role="group" aria-label="Filter by level">
+      <div className="chips scroll" role="group" aria-label="تصفية حسب المستوى">
         {['All', 'A1', 'A2', 'B1', 'B2', 'C1'].map((l) => (
           <button key={l} className={`chip ${lv === l ? 'on' : ''}`} onClick={() => setLv(l)} aria-pressed={lv === l}>
-            {l}{l === myLevel ? ' · you' : ''}
+            {l === 'All' ? 'الكل' : l}{l === myLevel ? ' · مستواك' : ''}
           </button>
         ))}
       </div>
+      <p className="tip-line small"><Icon name="ear" size={18} /> أثناء الاستماع، اضغط على أي كلمة لا تعرفها لتُحفظ في «كلماتي».</p>
 
       {list.length === 0 ? (
-        <p className="muted empty">No episodes match. Try another level, or add your own.</p>
+        <p className="muted empty">لا توجد حلقات مطابقة. جرّب مستوى آخر، أو أضف حلقتك.</p>
       ) : (
         <ul className="ep-list">
           {list.map((e) => {
@@ -66,10 +70,10 @@ function Library({ onOpen }) {
             return (
               <li key={e.id}>
                 <button className="ep-row" onClick={() => onOpen(e.id)}>
-                  <span className="ep-meta"><LevelTag level={e.level} /> {e.mine ? 'Your episode' : `${e.category} · ${e.minutes} min`}</span>
-                  <span className="ep-title">{e.title}</span>
-                  {e.blurb && <span className="ep-blurb">{e.blurb}</span>}
-                  {p?.done ? <span className="small t-mint">Finished</span> : p?.idx ? <ProgressBar value={p.idx / (p.total || 1)} /> : null}
+                  <span className="ep-meta"><LevelTag level={e.level} /> {e.mine ? 'حلقتك' : `${CAT_AR[e.category] || e.category} · ${minutesAr(e.minutes)}`}</span>
+                  <span className="ep-title" dir="ltr" lang="en">{e.title}</span>
+                  {e.blurb && <span className="ep-blurb" dir="ltr" lang="en">{e.blurb}</span>}
+                  {p?.done ? <span className="small t-mint">انتهيت منها</span> : p?.idx ? <ProgressBar value={p.idx / (p.total || 1)} /> : null}
                 </button>
                 {e.mine && (
                   <button className="icon-btn subtle" aria-label={`Delete ${e.title}`} onClick={() => { if (confirm(`Delete “${e.title}”?`)) removeEpisode(e.id); }}>
@@ -81,7 +85,7 @@ function Library({ onOpen }) {
           })}
         </ul>
       )}
-      <p className="fine">Sada’s episodes are original and narrated by your phone’s English voice. You can add your own: paste a transcript you have the right to use, with an optional link to the publisher’s audio.</p>
+      <p className="fine">حلقات صدى أصلية، ويقرؤها صوت الإنجليزية في هاتفك. يمكنك إضافة حلقاتك: الصق نصاً يحق لك استعماله، مع رابط اختياري لصوت الناشر.</p>
       <AddEpisode open={adding} onClose={() => setAdding(false)} onAdded={(id) => { setAdding(false); onOpen(id); }} />
     </div>
   );
