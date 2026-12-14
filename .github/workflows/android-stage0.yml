@@ -181,7 +181,8 @@ jobs:
           test -x "${BT}apksigner" || { echo "::error::apksigner not found in $SDK/build-tools"; exit 1; }
           CERTS=$("${BT}apksigner" verify --print-certs "$APK")
           echo "$CERTS"
-          FP=$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr 'A-F' 'a-f')
+          # apksigner prints "Signer #1 certificate SHA-256 digest: ..." or "V2 Signer: certificate SHA-256 digest: ..."
+          FP=$(printf '%s\n' "$CERTS" | awk -F': ' '/certificate SHA-256 digest: /{print $NF; exit}' | tr 'A-F' 'a-f')
           test -n "$FP" || { echo "::error::Could not read the APK's signing certificate."; exit 1; }
           NICE=$(printf '%s' "$FP" | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//')
           echo "APK signing key SHA-256: $NICE"
