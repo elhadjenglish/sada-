@@ -155,20 +155,41 @@ jobs:
         env:
           VERSION_CODE: ${{ github.run_number }}
           SADA_SERVER: ${{ vars.SADA_SERVER }}
+          HAS_KEY: ${{ secrets.SADA_DEBUG_KEYSTORE != '' }}
         run: |
           set -euo pipefail
+          # Only when the secret exists: app/build.gradle then signs with the file the key step wrote.
+          if [ "$HAS_KEY" = "true" ]; then export SADA_DEBUG_KEYSTORE_FILE="$HOME/.android/debug.keystore"; fi
           gradle --no-daemon --stacktrace assembleDebug
           mkdir -p dist
           cp app/build/outputs/apk/debug/app-debug.apk "dist/sada-stage0-debug-${{ github.run_number }}.apk"
           ls -la dist
 
       # Same fingerprint as the last build = the new APK installs over the old app (your data stays).
+      # Read from the APK itself (not from the key file). With the secret, any other key fails the build.
       - name: Signing key fingerprint
         if: success()
+        working-directory: android-poc
+        env:
+          HAS_KEY: ${{ secrets.SADA_DEBUG_KEYSTORE != '' }}
+          EXPECTED: fe8f83e1ad0c9f7f410c4675b8d735bf23dfcf84c36394dd6b80eaeb019d32da
         run: |
-          FP=$(keytool -list -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | sed -n 's/^[[:space:]]*SHA256: //p')
-          echo "Signing key SHA-256: $FP"
-          { echo "### Signing key"; echo "SHA-256: \`$FP\`"; echo "Same as the last build = installs over the old app."; } >> "$GITHUB_STEP_SUMMARY"
+          set -euo pipefail
+          APK="dist/sada-stage0-debug-${{ github.run_number }}.apk"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          BT=$(ls -d "$SDK"/build-tools/*/ | sort -V | tail -1)
+          test -x "${BT}apksigner" || { echo "::error::apksigner not found in $SDK/build-tools"; exit 1; }
+          CERTS=$("${BT}apksigner" verify --print-certs "$APK")
+          echo "$CERTS"
+          FP=$(printf '%s\n' "$CERTS" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | tr 'A-F' 'a-f')
+          test -n "$FP" || { echo "::error::Could not read the APK's signing certificate."; exit 1; }
+          NICE=$(printf '%s' "$FP" | tr 'a-f' 'A-F' | sed 's/../&:/g; s/:$//')
+          echo "APK signing key SHA-256: $NICE"
+          { echo "### Signing key (read from the APK)"; echo "SHA-256: \`$NICE\`"; echo "Same as the last build = installs over the old app."; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$HAS_KEY" = "true" ] && [ "$FP" != "$EXPECTED" ]; then
+            echo "::error::The APK is NOT signed with the permanent key (expected FE:8F:83:E1...). It would not install over the app on your phone."
+            exit 1
+          fi
 
       - name: Upload APK as a downloadable artifact
         uses: actions/upload-artifact@v4

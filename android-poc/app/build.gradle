@@ -26,6 +26,25 @@ android {
         }
     }
 
+    // The permanent debug key (14 Dec 2026). On GitHub, Gradle did not use ~/.android/debug.keystore and made a new
+    // key for every build, so a new APK would not install over the old app. When SADA_DEBUG_KEYSTORE_FILE is set
+    // (the workflow sets it from the secret SADA_DEBUG_KEYSTORE), debug builds are signed with that file.
+    // Not set (a build on your own computer): Android's default debug key, as before.
+    signingConfigs {
+        debug {
+            def sadaKeystore = System.getenv('SADA_DEBUG_KEYSTORE_FILE')
+            if (sadaKeystore) {
+                if (!file(sadaKeystore).isFile()) {
+                    throw new GradleException("SADA_DEBUG_KEYSTORE_FILE points to a missing file: ${sadaKeystore}")
+                }
+                storeFile file(sadaKeystore)
+                storePassword 'android'
+                keyAlias 'androiddebugkey'
+                keyPassword 'android'
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
