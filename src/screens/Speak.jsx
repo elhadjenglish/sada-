@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import Rush from './Rush.jsx';
 import Battle from './Battle.jsx';
 import Worlds from './Worlds.jsx';
+import Race, { Fennec } from './Race.jsx';
 import { Icon } from '../ui.jsx';
 import { ProgressBar } from './Today.jsx';
 import { WORLDS } from '../lib/worlds.js';
@@ -21,6 +22,7 @@ export default function Speak({ initial = null }) {
   if (mode === 'worlds') return <Worlds onClose={() => setMode(null)} onFreePlay={() => setMode('solo')} onDuel={() => setMode('duel')} />;
   if (mode === 'duel') return <Battle onClose={() => setMode(null)} />;
   if (mode === 'solo') return <Rush onClose={() => setMode(null)} />;
+  if (mode === 'race') return <Race onClose={() => setMode(null)} />;
 
   const pos = worldsPosition();
   const best = loadRushStats().best;
@@ -46,6 +48,14 @@ export default function Speak({ initial = null }) {
         <ProgressBar value={((pos.worldNo - 1) * pos.of + pos.stage - 1) / (WORLDS.length * pos.of)} />
         <button className="btn big wide speak-go" onClick={() => setMode('worlds')}>تابع</button>
       </section>
+
+      <button className="card speak-race" onClick={() => setMode('race')}>
+        <span className="speak-race-art" aria-hidden="true"><Fennec running /></span>
+        <span className="speak-race-text">
+          <span className="h3">سباق الكلام <span className="race-beta">تجريبي</span></span>
+          <span className="small">اكسر الصخور بالكلمات وابنِ الجسور بالجمل حتى خط النهاية.</span>
+        </span>
+      </button>
 
       <div className="speak-pair">
         <button className="card speak-mode" onClick={() => setMode('solo')}>

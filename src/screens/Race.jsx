@@ -1,0 +1,373 @@
+// سباق الكلام (Speak Race), solo prototype. The fennec runs by itself; say the word on a rock to break it, say an
+// Arabic rock's word in English, and say a sentence in order to build a bridge. A rock that reaches you freezes you
+// for 2 s. Judging is Sada's usual judge (pronounce.evaluate); the game logic is in lib/race.js.
+import React, { useEffect, useRef, useState } from 'react';
+import { useStore, logActivity } from '../lib/store.js';
+import { nativeAvailable, nativePause } from '../lib/native.js';
+import { speakOnce } from '../lib/speech.js';
+import { Icon } from '../ui.jsx';
+import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
+import { listenCandidates, evaluate } from '../lib/pronounce.js';
+import { packWarmUp } from '../lib/speechPack.js';
+import { newRace, tick, active, targetsFor, applyBridge, applyRocks, raceStars, loadRaceBest, saveRaceBest, FREEZE_MS } from '../lib/race.js';
+
+const RUNNER_X = 64;   // px from the left where the runner stands
+const GAP_W = 150;     // px width of a bridge gap
+
+let ac = null;
+function sfx(kind) {
+  try {
+    if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; ac = new C(); }
+    if (ac.state === 'suspended') ac.resume();
+    const notes = { break: [[660, 0.06], [990, 0.1]], plank: [[523, 0.07]], bridge: [[523, 0.08], [659, 0.08], [784, 0.14]],
+      smash: [[140, 0.2, 'sawtooth']], wrong: [[200, 0.14, 'square']], go: [[740, 0.12]], win: [[523, 0.1], [659, 0.1], [784, 0.1], [1046, 0.28]] }[kind] || [];
+    let t = ac.currentTime;
+    for (const [f, d, type] of notes) {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.type = type || 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+      o.connect(g).connect(ac.destination); o.start(t); o.stop(t + d + 0.02); t += d * 0.8;
+    }
+  } catch {}
+}
+const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
+const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+
+export default function Race({ onClose }) {
+  const s = useStore();
+  const support = useRef(rushVoiceSupport()).current;
+  const [phase, setPhase] = useState('intro'); // intro | count | play | pause | over
+  const phaseRef = useRef('intro');
+  const setP = (p) => { phaseRef.current = p; setPhase(p); };
+  const [count, setCount] = useState(3);
+  const [, setFrame] = useState(0);
+  const [mic, setMic] = useState('idle');
+  const [caption, setCaption] = useState(null);
+  const [fx, setFx] = useState([]);
+  const [pauseWhy, setPauseWhy] = useState('');
+  const [best, setBest] = useState(loadRaceBest());
+  const [newBest, setNewBest] = useState(false);
+  const race = useRef(null);
+  const voice = useRef(null);
+  const listening = useRef(false);
+  const speaking = useRef(false);
+  const restartT = useRef(0);
+  const tech = useRef(0);
+  const activeKey = useRef('');
+  const session = useRef(0);
+  const seen = useRef(new Set());
+
+  const addFx = (text, kind, x = RUNNER_X + 40) => {
+    const id = Math.random().toString(36).slice(2);
+    setFx((f) => [...f.slice(-5), { id, text, kind, x }]);
+    setTimeout(() => setFx((f) => f.filter((e) => e.id !== id)), 1300);
+  };
+
+  /* ---------- voice ---------- */
+  const listen = () => {
+    if (phaseRef.current !== 'play' || listening.current || !voice.current || !race.current) return;
+    listening.current = true;
+    session.current += 1;
+    const targets = targetsFor(race.current);
+    activeKey.current = targets.map((t) => `${t.id}:${t.word}`).join('|');
+    voice.current.start({
+      candidates: listenCandidates(targets.map((t) => ({ id: t.id, word: t.word }))),
+      judgeTargets: () => ({ targets: targetsFor(race.current || { obstacles: [] }).filter((t) => t.id[0] === 'r'), rivals: [] }),
+    });
+  };
+  const again = (ms) => {
+    listening.current = false; speaking.current = false;
+    clearTimeout(restartT.current);
+    restartT.current = setTimeout(listen, ms);
+  };
+  const pause = (why) => {
+    if (phaseRef.current !== 'play' && phaseRef.current !== 'count') return;
+    clearTimeout(restartT.current);
+    voice.current?.stop(); listening.current = false; speaking.current = false;
+    setPauseWhy(why); setMic('idle'); setP('pause');
+  };
+
+  const onEvents = (evs) => {
+    for (const e of evs) {
+      const x = e.o ? RUNNER_X + (e.o.at - race.current.x) : RUNNER_X + 40;
+      if (e.type === 'break') { sfx('break'); buzz(25); addFx(e.grade === 'perfect' ? 'ممتاز!' : 'قريب', e.grade, x); if (e.tip) addFx(e.tip, 'tip', x); }
+      else if (e.type === 'plank') { sfx('plank'); addFx(`+${e.n}`, 'perfect', x); }
+      else if (e.type === 'bridge') { sfx('bridge'); addFx('الجسر جاهز!', 'perfect', x); }
+      else if (e.type === 'order') { addFx('ليس هذه الكلمة بعد', 'wrong', x); }
+      else if (e.type === 'wrong') { sfx('wrong'); addFx(`سمعتُ «${e.heard}»`, 'wrong'); }
+      else if (e.type === 'unclear') { addFx('لم أسمع جيداً، أعد', 'unclear'); }
+      else if (e.type === 'smash') { sfx('smash'); buzz(120); addFx('تجمّدت!', 'smash', RUNNER_X + 20); }
+      else if (e.type === 'finish') finish();
+    }
+  };
+
+  const onVoice = (e) => {
+    switch (e.type) {
+      case 'ready': setMic('listening'); break;
+      case 'speech': speaking.current = true; setMic('hearing'); break;
+      case 'endspeech': setMic('thinking'); break;
+      case 'partial': setCaption({ text: e.text, live: true }); break;
+      case 'result': {
+        tech.current = 0;
+        const r = race.current;
+        if (r && phaseRef.current === 'play' && !seen.current.has(session.current)) {
+          seen.current.add(session.current);
+          const alts = e.alts || [];
+          setCaption({ text: alts[0] || '', live: false });
+          const bridge = active(r).find((o) => o.kind === 'bridge');
+          let evs = bridge ? applyBridge(r, bridge, alts) : [];
+          const rocks = targetsFor(r).filter((t) => t.id[0] === 'r');
+          if (!evs.some((x) => x.type === 'plank') && rocks.length) {
+            evs = [...evs, ...applyRocks(r, evaluate(rocks, alts, e.conf || [], { acoustic: e.ac, snr: e.snr, phonemes: e.pk }))];
+          }
+          onEvents(evs);
+        }
+        again(60);
+        break;
+      }
+      case 'permission': if (e.granted) again(100); else pause('permission'); break;
+      case 'error':
+        if (e.kind === 'neutral') again(60);
+        else if (e.kind === 'busy') again(400);
+        else if (e.kind === 'technical') { tech.current += 1; if (tech.current >= 3) pause('technical'); else again(700); }
+        else pause(e.kind);
+        break;
+      default: break;
+    }
+  };
+
+  useEffect(() => {
+    voice.current = createRushVoice((e) => onVoice(e));
+    packWarmUp();
+    const vis = () => { if (document.hidden) pause('hidden'); };
+    document.addEventListener('visibilitychange', vis);
+    return () => { document.removeEventListener('visibilitychange', vis); clearTimeout(restartT.current); voice.current?.destroy(); };
+  }, []); // eslint-disable-line
+
+  /* ---------- loop ---------- */
+  useEffect(() => {
+    if (phase !== 'play') return undefined;
+    let raf = 0, last = performance.now();
+    const loop = (now) => {
+      const r = race.current;
+      if (!r || phaseRef.current !== 'play') return;
+      onEvents(tick(r, Math.min(64, now - last)));
+      last = now;
+      // a new rock or bridge on screen: listen again for its words (unless the learner is mid-word)
+      const key = targetsFor(r).map((t) => `${t.id}:${t.word}`).join('|');
+      if (key !== activeKey.current && listening.current && !speaking.current) {
+        voice.current?.stop(); listening.current = false; listen();
+      }
+      setFrame((n) => (n + 1) % 1e6);
+      if (!r.over) raf = requestAnimationFrame(loop);
+    };
+    raf = requestAnimationFrame(loop);
+    listen();
+    return () => cancelAnimationFrame(raf);
+  }, [phase]); // eslint-disable-line
+
+  useEffect(() => {
+    if (phase !== 'count') return undefined;
+    if (count <= 0) { sfx('go'); setP('play'); return undefined; }
+    const t = setTimeout(() => setCount((c) => c - 1), 750);
+    return () => clearTimeout(t);
+  }, [phase, count]); // eslint-disable-line
+
+  const start = () => {
+    if (nativeAvailable) { try { nativePause(); } catch {} }
+    race.current = newRace(Date.now());
+    seen.current = new Set(); tech.current = 0; setFx([]); setCaption(null); setNewBest(false);
+    setCount(3); setP('count');
+  };
+
+  function finish() {
+    clearTimeout(restartT.current);
+    voice.current?.stop(); listening.current = false;
+    const r = race.current;
+    sfx('win');
+    const nb = saveRaceBest(r.t);
+    setNewBest(nb); setBest(loadRaceBest());
+    try { logActivity(); } catch {}
+    setP('over');
+  }
+
+  const close = () => { clearTimeout(restartT.current); voice.current?.stop(); onClose(); };
+
+  /* ---------- screens ---------- */
+  if (!support) {
+    return (
+      <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
+        <button className="race-x" onClick={close} aria-label="إغلاق"><Icon name="close" /></button>
+        <div className="race-panel"><p className="h2">سباق الكلام</p><p>هذا الهاتف لا يدعم الاستماع. ثبّت حزمة الكلام من «تكلّم» ثم عد.</p></div>
+      </div>
+    );
+  }
+
+  if (phase === 'intro') {
+    return (
+      <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
+        <button className="race-x" onClick={close} aria-label="إغلاق"><Icon name="close" /></button>
+        <div className="race-panel">
+          <div className="race-hero" aria-hidden="true"><Fennec running /></div>
+          <p className="race-title">سباق الكلام <span className="race-beta">تجريبي</span></p>
+          <ul className="race-rules">
+            <li><span className="race-rule-ico rock" aria-hidden="true" /> صخرة عليها كلمة: قلها لتكسرها.</li>
+            <li><span className="race-rule-ico rock ar" aria-hidden="true" /> صخرة بالعربية: قل معناها بالإنجليزية.</li>
+            <li><span className="race-rule-ico plank" aria-hidden="true" /> جسر ناقص: قل الجملة بالترتيب، كل كلمة لوح.</li>
+            <li><span className="race-rule-ico ice" aria-hidden="true" /> إن وصلتك الصخرة تتجمّد ثانيتين.</li>
+          </ul>
+          {best > 0 && <p className="small race-best">أفضل وقت لك: {mmss(best)}</p>}
+          <button className="btn big wide race-go" onClick={start}>ابدأ السباق</button>
+        </div>
+      </div>
+    );
+  }
+
+  const r = race.current;
+  if (phase === 'over' && r) {
+    const stars = raceStars(r);
+    return (
+      <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
+        <button className="race-x" onClick={close} aria-label="إغلاق"><Icon name="close" /></button>
+        <div className="race-panel">
+          <p className="race-title">وصلت!</p>
+          <p className="race-stars" aria-label={`${stars} من 3 نجوم`}>{[1, 2, 3].map((i) => <span key={i} className={i <= stars ? 'on' : ''}>★</span>)}</p>
+          <div className="race-stat-row">
+            <span><b>{mmss(r.t)}</b><small>الوقت{newBest ? ' · رقم جديد!' : ''}</small></span>
+            <span><b>{r.stats.perfect + r.stats.close}</b><small>صخور كسرتها</small></span>
+            <span><b>{r.stats.hits}</b><small>مرات التجمّد</small></span>
+          </div>
+          {r.missed.length > 0 && (
+            <div className="race-missed">
+              <p className="h3">كلمات فاتتك</p>
+              <ul>
+                {r.missed.map((m, i) => (
+                  <li key={i}>
+                    <button className="race-say" onClick={() => speakOnce(m.en)} aria-label={`استمع إلى ${m.en}`}><Icon name="speaker" size={18} /></button>
+                    <span className="race-missed-en" dir="ltr" lang="en">{m.en}</span><span className="muted">{m.ar}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <button className="btn big wide race-go" onClick={start}>سباق جديد</button>
+          <button className="btn ghost wide" onClick={close}>رجوع</button>
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------- the track ---------- */
+  const x = r ? r.x : 0;
+  const frozen = r && r.t < r.frozenUntil;
+  const freezeLeft = frozen ? (r.frozenUntil - r.t) / FREEZE_MS : 0;
+  const onScreen = r ? r.obstacles.filter((o) => o.at - x < 460 && o.at - x > -260) : [];
+  const bridge = r ? active(r).find((o) => o.kind === 'bridge') : null;
+
+  return (
+    <div className={`race race-play${frozen ? ' frozen' : ''}`} role="application" aria-label="سباق الكلام">
+      <div className="race-sky" aria-hidden="true">
+        <i className="race-sun" />
+        <i className="race-dunes far" style={{ transform: `translate3d(${-(x * 0.15) % 400}px,0,0)` }} />
+        <i className="race-dunes near" style={{ transform: `translate3d(${-(x * 0.4) % 400}px,0,0)` }} />
+      </div>
+
+      <header className="race-hud ar-ui" dir="rtl" lang="ar">
+        <button className="race-x" onClick={() => pause('menu')} aria-label="إيقاف مؤقت"><Icon name="pause" /></button>
+        <div className="race-progress" role="progressbar" aria-label="المسافة" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((x / (r?.finish || 1)) * 100)}>
+          <i style={{ transform: `scaleX(${x / (r?.finish || 1)})` }} />
+        </div>
+        <span className="race-time">{mmss(r?.t || 0)}</span>
+      </header>
+
+      <div className="race-world">
+        <div className="race-ground" style={{ backgroundPosition: `${-x}px 0` }} />
+        {onScreen.map((o) => {
+          const sx = RUNNER_X + (o.at - x);
+          if (o.kind === 'bridge') {
+            const left = sx - 12;
+            return (
+              <div key={o.id} className={`race-gap${o.done ? ' done' : ''}`} style={{ transform: `translate3d(${left}px,0,0)`, width: GAP_W }}>
+                <div className="race-planks">
+                  {o.words.map((w, i) => <span key={i} className={`race-plank${i < o.built ? ' on' : ''}`} dir="ltr" lang="en">{i < o.built ? w : ''}</span>)}
+                </div>
+              </div>
+            );
+          }
+          if (o.state === 'smashed') return null;
+          const spin = ((o.at - x) / 30) * 57.3;
+          return (
+            <div key={o.id} className={`race-rock-wrap${o.state === 'broken' ? ' broken' : ''}`} style={{ transform: `translate3d(${sx}px,0,0)` }}>
+              {o.state === 'idle' && <span className={`race-label${o.kind === 'rockAr' ? ' ar' : ''}`} dir={o.kind === 'rockAr' ? 'rtl' : 'ltr'} lang={o.kind === 'rockAr' ? 'ar' : 'en'}>{o.show}</span>}
+              <span className="race-rock" style={{ transform: `rotate(${-spin}deg)` }}><i /><i /><i /></span>
+              {o.state === 'broken' && <span className="race-shards" aria-hidden="true">{[0, 1, 2, 3, 4, 5].map((i) => <i key={i} style={{ '--a': `${i * 60 + 15}deg` }} />)}</span>}
+            </div>
+          );
+        })}
+        {r && r.finish - x < 460 && <div className="race-flag" style={{ transform: `translate3d(${RUNNER_X + r.finish - x}px,0,0)` }} aria-hidden="true" />}
+        <div className={`race-runner${frozen ? ' ice' : ''}${r?.waiting ? ' wait' : ''}`} style={{ left: RUNNER_X - 42 }}>
+          <Fennec running={!frozen && !r?.waiting} />
+          {frozen && <span className="race-ice" style={{ opacity: 0.4 + 0.6 * freezeLeft }} aria-hidden="true" />}
+        </div>
+        {fx.map((f) => <span key={f.id} className={`race-fx ${f.kind}`} style={{ left: Math.max(16, Math.min(300, f.x)) }} dir="auto">{f.text}</span>)}
+      </div>
+
+      {bridge && (
+        <div className="race-sentence ar-ui" dir="rtl" lang="ar">
+          <p className="small">ابنِ الجسر: قل الجملة بالترتيب <span className="muted">({bridge.ar})</span></p>
+          <div className="race-chips" dir="ltr" lang="en">
+            {usedChips(bridge).map((c, i) => <span key={i} className={`race-chip${c.used ? ' used' : ''}`}>{c.w}</span>)}
+          </div>
+        </div>
+      )}
+
+      <footer className="race-foot ar-ui" dir="rtl" lang="ar">
+        <div className={`rush-mic ${mic}`}><span className="rush-dot" aria-hidden="true" />
+          <span className="race-caption" dir="ltr" lang="en">{caption?.text || (mic === 'hearing' ? '…' : 'تكلّم')}</span>
+        </div>
+      </footer>
+
+      {phase === 'count' && <div className="race-count" key={count}>{count || 'انطلق!'}</div>}
+      {phase === 'pause' && (
+        <div className="race-overlay ar-ui" dir="rtl" lang="ar">
+          <div className="race-panel">
+            <p className="h2">{pauseWhy === 'permission' ? 'نحتاج إذن الميكروفون' : pauseWhy === 'technical' ? 'تعذّر الاستماع' : 'متوقف مؤقتاً'}</p>
+            <button className="btn big wide race-go" onClick={() => { tech.current = 0; setP('play'); }}>تابع</button>
+            <button className="btn ghost wide" onClick={close}>خروج</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The shuffled words of a bridge, with the ones already laid marked used (each word once). */
+function usedChips(o) {
+  const left = o.words.slice(0, o.built).map((w) => w.toLowerCase());
+  return o.shown.map((w) => {
+    const i = left.indexOf(w.toLowerCase());
+    if (i >= 0) { left.splice(i, 1); return { w, used: true }; }
+    return { w, used: false };
+  });
+}
+
+/** Sada's runner: a small fennec, drawn for the app. */
+export function Fennec({ running = true }) {
+  return (
+    <svg className={`fennec${running ? ' run' : ''}`} width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
+      <g className="fx-body">
+        <path d="M14 36c-6-2-10 2-11 8 4-2 8-2 11-1z" fill="#E9A45B" />
+        <ellipse cx="30" cy="38" rx="15" ry="10" fill="#F1B46A" />
+        <ellipse cx="30" cy="41" rx="9" ry="5" fill="#FBE3C2" />
+        <path d="M40 20l-3 13 9 2z" fill="#F1B46A" /><path d="M40.5 23l-1.6 8 4.7 1z" fill="#F7C9C9" />
+        <path d="M52 20l-3 14 8-2z" fill="#F1B46A" /><path d="M52.2 23.5l-1.8 8 4-1z" fill="#F7C9C9" />
+        <circle cx="47" cy="36" r="9" fill="#F1B46A" />
+        <path d="M51 38c4 0 7 1 8 3-2 2-6 2-9 1z" fill="#FBE3C2" />
+        <circle cx="59" cy="40.5" r="1.6" fill="#2A1C14" />
+        <circle cx="49" cy="34" r="1.8" fill="#2A1C14" /><circle cx="49.5" cy="33.4" r=".6" fill="#FFFFFF" />
+      </g>
+      <g className="fx-legs a"><rect x="22" y="45" width="4" height="11" rx="2" fill="#D98E45" /><rect x="36" y="45" width="4" height="11" rx="2" fill="#D98E45" /></g>
+      <g className="fx-legs b"><rect x="25" y="45" width="4" height="10" rx="2" fill="#D98E45" transform="rotate(25 27 45)" /><rect x="33" y="45" width="4" height="10" rx="2" fill="#D98E45" transform="rotate(-25 35 45)" /></g>
+    </svg>
+  );
+}
