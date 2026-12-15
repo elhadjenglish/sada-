@@ -7,6 +7,7 @@ import { pipe, redisReady, RedisDown } from './_redis.js';
 import {
   duelSchedule, duelLength, replayDuel, duelWinner, logProblem, cleanLog, roomCode, validCode, connection, decideEnd,
 } from '../src/lib/battle.js';
+import { cleanCountry } from '../src/lib/duelFace.js';
 
 export const config = { maxDuration: 10 };
 
@@ -32,30 +33,30 @@ function pub(r) {
   return { score, combo, bestCombo, perfect, good, wrong, missed, done, bestWord, hardWords };
 }
 
-async function createRoom(name, quick) {
+async function createRoom(name, quick, country = '') {
   const seed = randomBytes(4).readUInt32LE(0);
   const tok = randomBytes(16).toString('hex');
   for (let i = 0; i < 6; i++) {
     const code = roomCode();
     const [ok] = await pipe([['SET', k(code), JSON.stringify({ seed, created: now(), quick: !!quick }), 'NX', 'EX', TTL]]);
     if (ok !== 'OK') continue;
-    await pipe([['SET', k(code, ':p:A'), JSON.stringify({ token: tok, name }), 'EX', TTL]]);
+    await pipe([['SET', k(code, ':p:A'), JSON.stringify({ token: tok, name, country }), 'EX', TTL]]);
     return { code, pid: 'A', token: tok, seed };
   }
   throw new Error('no free room code');
 }
 
-async function joinRoom(code, name) {
+async function joinRoom(code, name, country = '') {
   const [meta, seatA] = await pipe([['GET', k(code)], ['GET', k(code, ':p:A')]]);
   const m = parse(meta);
   if (!m) return { status: 404, error: 'No room with this code. Check it and try again.' };
   const tok = randomBytes(16).toString('hex');
-  const [ok] = await pipe([['SET', k(code, ':p:B'), JSON.stringify({ token: tok, name }), 'NX', 'EX', TTL]]);
+  const [ok] = await pipe([['SET', k(code, ':p:B'), JSON.stringify({ token: tok, name, country }), 'NX', 'EX', TTL]]);
   if (ok !== 'OK') return { status: 409, error: 'This room already has two players.' };
   const startAt = now() + START_DELAY;
   await pipe([['SET', k(code, ':start'), String(startAt), 'NX', 'EX', TTL]]);
   const [st] = await pipe([['GET', k(code, ':start')]]);
-  return { code, pid: 'B', token: tok, seed: m.seed, startAt: Number(st) || startAt, opponent: parse(seatA)?.name || 'Player' };
+  return { code, pid: 'B', token: tok, seed: m.seed, startAt: Number(st) || startAt, opponent: parse(seatA)?.name || 'Player', opponentCountry: parse(seatA)?.country || '' };
 }
 
 export default async function handler(req, res) {
@@ -73,20 +74,21 @@ export default async function handler(req, res) {
       case 'status': return res.status(200).json({ ready: true, now: now() });
 
       case 'create': {
-        const r = await createRoom(cleanName(b.name), false);
+        const r = await createRoom(cleanName(b.name), false, cleanCountry(b.country));
         return res.status(200).json({ ...r, now: now() });
       }
 
       case 'join': {
         const code = String(b.code || '').toUpperCase();
         if (!validCode(code)) return res.status(400).json({ error: 'A room code has 4 letters or numbers.' });
-        const r = await joinRoom(code, cleanName(b.name));
+        const r = await joinRoom(code, cleanName(b.name), cleanCountry(b.country));
         if (r.error) return res.status(r.status).json({ error: r.error });
         return res.status(200).json({ ...r, now: now() });
       }
 
       case 'quick': {
         const name = cleanName(b.name);
+        const country = cleanCountry(b.country);
         for (let i = 0; i < 3; i++) {
           const [waiting] = await pipe([['GETDEL', QUEUE]]);
           if (!waiting) break;
@@ -94,10 +96,10 @@ export default async function handler(req, res) {
           const [hostState] = await pipe([['GET', k(waiting, ':s:A')]]);
           const hs = parse(hostState);
           if (!hs || hs.left || now() - (hs.lastSeen || 0) > 8000) continue; // the waiting player has gone
-          const r = await joinRoom(waiting, name);
+          const r = await joinRoom(waiting, name, country);
           if (!r.error) return res.status(200).json({ ...r, now: now() });
         }
-        const r = await createRoom(name, true);
+        const r = await createRoom(name, true, country);
         await pipe([['SET', QUEUE, r.code, 'EX', 30]]);
         return res.status(200).json({ ...r, waiting: true, now: now() });
       }
@@ -155,13 +157,13 @@ export default async function handler(req, res) {
 
         if (!opp) { out.waiting = true; return res.status(200).json(out); }
         const c = connection(os, t0, n);
-        if (!t0) { out.opp = { name: opp.name, conn: c.conn }; return res.status(200).json(out); }
+        if (!t0) { out.opp = { name: opp.name, country: opp.country || '', conn: c.conn }; return res.status(200).json(out); }
 
         const sched = duelSchedule(m.seed);
         const len = duelLength(sched);
         const meNow = iLost ? prev : state;
         out.me = pub(replayDuel(sched, meNow.log, nowT));
-        out.opp = { name: opp.name, conn: c.conn, graceLeftMs: c.graceLeftMs, left: !!os?.left, final: !!os?.final, ...pub(replayDuel(sched, os?.log || [], nowT)) };
+        out.opp = { name: opp.name, country: opp.country || '', conn: c.conn, graceLeftMs: c.graceLeftMs, left: !!os?.left, final: !!os?.final, ...pub(replayDuel(sched, os?.log || [], nowT)) };
 
         const A = pid === 'A' ? meNow : os, B = pid === 'A' ? os : meNow;
         const decision = before || decideEnd({ t0, len, now: n, A, B });

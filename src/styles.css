@@ -813,3 +813,34 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .tip-line { display: flex; align-items: center; gap: 8px; margin: 0; background: var(--sun-soft); color: var(--sun-ink); border-radius: 14px; padding: 10px 12px; line-height: 1.6; }
 .tip-line svg { flex-shrink: 0; }
 .about-line { display: block; margin: 24px auto 8px; color: var(--mute); font-size: 14px; padding: 12px; min-height: 44px; }
+
+/* ---------- Duel: VS screen (during the shared countdown; timing unchanged) ---------- */
+.duel-flag { font-size: 14px; line-height: 1; }
+.vs-screen { position: absolute; inset: 0; z-index: 30; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px;
+  background: radial-gradient(circle at 50% 45%, #3A2C78 0%, #1C1538 70%); color: #FFFFFF; overflow: hidden; animation: vs-fade .25s ease-out both; }
+.vs-stage { position: relative; display: flex; align-items: stretch; justify-content: center; gap: 6px; width: 100%; max-width: 420px; padding: 0 12px; animation: vs-shake .32s ease-out .5s both; }
+.vs-card { flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 18px 8px 16px; border-radius: 22px;
+  background: rgba(255,255,255,.07); border: 1.5px solid rgba(255,255,255,.14); }
+.vs-card.left { animation: vs-in-left .58s cubic-bezier(.2,.8,.25,1) both; }
+.vs-card.right { animation: vs-in-right .58s cubic-bezier(.2,.8,.25,1) both; }
+.vs-avatar { width: 84px; height: 84px; border-radius: 50%; display: grid; place-items: center; font-family: var(--display); font-weight: 800; font-size: 32px;
+  color: #FFFFFF; background: hsl(var(--h, 260) 55% 48%); box-shadow: 0 0 0 4px rgba(255,255,255,.18), 0 10px 24px rgba(0,0,0,.35); }
+.vs-card.left .vs-avatar { box-shadow: 0 0 0 4px #B8A6FF, 0 10px 24px rgba(0,0,0,.35); }
+.vs-card.right .vs-avatar { box-shadow: 0 0 0 4px #FFD166, 0 10px 24px rgba(0,0,0,.35); }
+.vs-name { font-weight: 800; font-size: 18px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vs-flag { font-size: 30px; line-height: 1; }
+.vs-you { font-size: 12px; font-weight: 700; color: #B8A6FF; letter-spacing: .08em; text-transform: uppercase; }
+.vs-badge { position: relative; align-self: center; flex: 0 0 auto; width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; z-index: 1;
+  background: #FFD166; color: #241C45; font-family: var(--display); font-weight: 900; font-size: 24px; margin: 0 -14px;
+  box-shadow: 0 0 0 6px rgba(255,209,102,.25); animation: vs-pop .5s cubic-bezier(.3,1.6,.5,1) .46s both; }
+.vs-badge::after { content: ''; position: absolute; width: 64px; height: 64px; border-radius: 50%; border: 3px solid #FFD166; animation: vs-ring .7s ease-out .5s both; }
+.vs-ready { margin: 0; color: #D4CDF0; font-weight: 700; animation: vs-fade .3s ease-out .9s both; }
+@keyframes vs-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes vs-in-left { 0% { transform: translateX(-120%) rotate(-6deg); opacity: 0; } 70% { transform: translateX(6%) rotate(1deg); opacity: 1; } 100% { transform: none; } }
+@keyframes vs-in-right { 0% { transform: translateX(120%) rotate(6deg); opacity: 0; } 70% { transform: translateX(-6%) rotate(-1deg); opacity: 1; } 100% { transform: none; } }
+@keyframes vs-pop { 0% { transform: scale(0) rotate(-30deg); } 100% { transform: scale(1) rotate(0); } }
+@keyframes vs-ring { 0% { transform: scale(1); opacity: .9; } 100% { transform: scale(2.6); opacity: 0; } }
+@keyframes vs-shake { 0%, 100% { transform: none; } 20% { transform: translateX(-6px); } 40% { transform: translateX(6px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(3px); } }
+@media (prefers-reduced-motion: reduce) {
+  .vs-screen, .vs-stage, .vs-card.left, .vs-card.right, .vs-badge, .vs-badge::after, .vs-ready { animation: none !important; }
+}

@@ -11,7 +11,9 @@ import { listenCandidates } from '../lib/pronounce.js';
 import { packWarmUp } from '../lib/speechPack.js';
 import { unclearText } from '../lib/rush.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, sizeCls } from '../components/RushField.jsx';
+import { cleanCountry, countryOf, flagOf, initialsOf, hueOf } from '../lib/duelFace.js';
 const POLL_MS = 700;
+const VS_UNTIL = -3000; // the VS screen fills the shared 5 s countdown until 3 s before the start (timing unchanged)
 
 let ac = null;
 function sfx(kind) {
@@ -19,7 +21,7 @@ function sfx(kind) {
     if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; ac = new C(); }
     if (ac.state === 'suspended') ac.resume();
     const notes = { perfect: [[880, 0.07], [1320, 0.12]], good: [[660, 0.1]], wrong: [[180, 0.18, 'sawtooth']],
-      lost: [[220, 0.12, 'square']], go: [[740, 0.12]], win: [[523, 0.1], [659, 0.1], [784, 0.1], [1046, 0.25]] }[kind] || [];
+      lost: [[220, 0.12, 'square']], go: [[740, 0.12]], clash: [[196, 0.09, 'triangle'], [392, 0.16, 'triangle']], win: [[523, 0.1], [659, 0.1], [784, 0.1], [1046, 0.25]] }[kind] || [];
     let t = ac.currentTime;
     for (const [f, d, type] of notes) {
       const o = ac.createOscillator(), g = ac.createGain();
@@ -55,6 +57,7 @@ export function saveDuel(d, storage = typeof localStorage !== 'undefined' ? loca
 export default function Battle({ onClose }) {
   const s = useStore();
   const name = (s.profile?.name || 'Player').slice(0, 20);
+  const myCountry = useMemo(() => cleanCountry(s.profile?.country) || countryOf(), [s.profile?.country]);
   const support = useMemo(() => rushVoiceSupport(), []);
   const [phase, setPhase] = useState('lobby'); // lobby | waiting | count | play | ending | over
   const [busy, setBusy] = useState('');
@@ -122,17 +125,17 @@ export default function Battle({ onClose }) {
 
   const persist = () => {
     const ss = sess.current;
-    if (ss) saveDuel({ ...ss, log: log.current, opp: opp?.name || ss.opp || '' });
+    if (ss) saveDuel({ ...ss, log: log.current, opp: opp?.name || ss.opp || '', oppCountry: opp?.country || ss.oppCountry || '' });
   };
   const setCutState = (v) => { cutRef.current = v; setCut(v); if (v) { voice.current?.stop(); listening.current = false; setMic('idle'); } };
 
   const startSession = (r) => {
-    sess.current = { code: r.code, pid: r.pid, token: r.token, seed: r.seed, startAt: r.startAt || null, opp: r.opponent || '' };
+    sess.current = { code: r.code, pid: r.pid, token: r.token, seed: r.seed, startAt: r.startAt || null, opp: r.opponent || '', oppCountry: cleanCountry(r.opponentCountry) };
     lastOk.current = Date.now(); setCutState(false); setNet('ok');
     sched.current = duelSchedule(r.seed);
     log.current = []; rep.current = null; missedShown.current = new Set();
     setCode(r.code);
-    if (r.opponent) setOpp({ name: r.opponent, conn: 'ok' });
+    if (r.opponent) setOpp({ name: r.opponent, country: cleanCountry(r.opponentCountry), conn: 'ok' });
     saveDuel({ ...sess.current, log: [] });
     setP(r.startAt ? 'count' : 'waiting');
   };
@@ -141,10 +144,10 @@ export default function Battle({ onClose }) {
   const resume = () => {
     const d = saved;
     if (!d) return;
-    sess.current = { code: d.code, pid: d.pid, token: d.token, seed: d.seed, startAt: d.startAt || null, opp: d.opp || '' };
+    sess.current = { code: d.code, pid: d.pid, token: d.token, seed: d.seed, startAt: d.startAt || null, opp: d.opp || '', oppCountry: cleanCountry(d.oppCountry) };
     sched.current = duelSchedule(d.seed);
     log.current = Array.isArray(d.log) ? d.log : [];
-    setCode(d.code); if (d.opp) setOpp({ name: d.opp, conn: 'ok' });
+    setCode(d.code); if (d.opp) setOpp({ name: d.opp, country: cleanCountry(d.oppCountry), conn: 'ok' });
     lastOk.current = Date.now(); setCutState(false); setNet('ok');
     const t = mt();
     rep.current = replayDuel(sched.current, log.current, t);
@@ -158,7 +161,7 @@ export default function Battle({ onClose }) {
     try {
       if (nativeAvailable) { try { nativePause(); } catch {} }
       sfx('go');
-      const body = kind === 'join' ? { action: 'join', code: joinCode.trim().toUpperCase(), name } : { action: kind, name };
+      const body = kind === 'join' ? { action: 'join', code: joinCode.trim().toUpperCase(), name, country: myCountry } : { action: kind, name, country: myCountry };
       const r = await call(body);
       setQuick(kind === 'quick' && !!r.waiting);
       setQuickSlow(false);
@@ -180,7 +183,7 @@ export default function Battle({ onClose }) {
       try {
         const r = await call({ action: 'poll', code: c, pid, token, ...(p === 'play' || p === 'ending' ? { log: log.current } : {}), ...(p === 'ending' ? { final: true } : {}) });
         fails.current = 0; setNet('ok'); lastOk.current = Date.now();
-        if (r.opp) { setOpp(r.opp); if (sess.current && r.opp.name) sess.current.opp = r.opp.name; }
+        if (r.opp) { setOpp(r.opp); if (sess.current && r.opp.name) { sess.current.opp = r.opp.name; sess.current.oppCountry = cleanCountry(r.opp.country); } }
         if (r.startAt && !sess.current.startAt) { sess.current.startAt = r.startAt; setQuick(false); persist(); setP('count'); }
         if (r.end) { finish(r.end); return; }
         if (cutRef.current) { setCutState(false); if (phaseRef.current === 'play') again(100); } // back in time: keep playing
@@ -438,9 +441,10 @@ export default function Battle({ onClose }) {
   const done = words.filter((w) => t > w.at + w.fallMs + GRACE_MS || cleared.has(w.i)).length;
   return (
     <div className={`rush rush-play duel${shake ? ' shake' : ''}`} role="application" aria-label="Duel">
+      {phase === 'count' && t < VS_UNTIL && opp?.name && <VsIntro me={{ name, country: myCountry }} them={opp} onClash={() => sfx('clash')} />}
       <header className="duel-hud">
         <div className="duel-side me">
-          <span className="duel-name">You</span>
+          <span className="duel-name">{flagOf(myCountry) && <span className="duel-flag" aria-hidden="true">{flagOf(myCountry)}</span>}You</span>
           <span className="duel-score">{mine.score}</span>
           {mine.combo >= 2 && <span className="rush-combo" key={mine.combo}>combo {mine.combo}</span>}
         </div>
@@ -449,14 +453,14 @@ export default function Battle({ onClose }) {
           <span>{Math.min(done, DUEL_WORDS)}/{DUEL_WORDS}</span>
         </div>
         <div className={`duel-side them ${opp?.conn || 'ok'}`}>
-          <span className="duel-name"><i className="duel-conn" aria-hidden="true" />{opp?.name || 'Opponent'}</span>
+          <span className="duel-name"><i className="duel-conn" aria-hidden="true" />{flagOf(opp?.country) && <span className="duel-flag" aria-hidden="true">{flagOf(opp?.country)}</span>}{opp?.name || 'Opponent'}</span>
           <span className="duel-score">{opp?.score ?? 0}</span>
           <span className="duel-state">{opp?.left ? 'Left' : opp?.conn === 'lost' ? `Disconnected · ${Math.ceil((opp.graceLeftMs ?? DISCONNECT_GRACE_MS) / 1000)}s` : opp?.combo >= 2 ? `combo ${opp.combo}` : ''}</span>
         </div>
       </header>
 
       <div className="rush-field" ref={fieldRef}>
-        {phase === 'count' && <div className="rush-count" key={Math.ceil(-t / 1000)}>{t < 0 ? Math.max(1, Math.ceil(-t / 1000)) : 'Go!'}</div>}
+        {phase === 'count' && !(t < VS_UNTIL && opp?.name) && <div className="rush-count" key={Math.ceil(-t / 1000)}>{t < 0 ? Math.min(3, Math.max(1, Math.ceil(-t / 1000))) : 'Go!'}</div>}
         {phase === 'ending' && <div className="rush-banner">Waiting for the result…</div>}
         {visible.map((w) => {
           const y = Math.min(1, (t - w.at) / w.fallMs);
@@ -494,6 +498,34 @@ export default function Battle({ onClose }) {
         </span>
         <button className="duel-quit" onClick={leave} aria-label="Leave the match"><Icon name="close" size={18} /></button>
       </footer>
+    </div>
+  );
+}
+
+/* ---------- VS screen: both players slide in and clash, during the countdown the server already gives ---------- */
+
+function Face({ p, side, me }) {
+  const flag = flagOf(p.country);
+  return (
+    <div className={`vs-card ${side}`}>
+      <span className="vs-avatar" style={{ '--h': hueOf(p.name) }} aria-hidden="true">{initialsOf(p.name)}</span>
+      <span className="vs-name" dir="auto">{p.name || 'Player'}</span>
+      {flag && <span className="vs-flag" role="img" aria-label={`Country ${p.country}`}>{flag}</span>}
+      {me && <span className="vs-you">You</span>}
+    </div>
+  );
+}
+
+export function VsIntro({ me, them, onClash }) {
+  useEffect(() => { const id = setTimeout(() => onClash?.(), 520); return () => clearTimeout(id); }, []); // eslint-disable-line
+  return (
+    <div className="vs-screen" role="status" aria-label={`${me.name} versus ${them.name}`}>
+      <div className="vs-stage">
+        <Face p={me} side="left" me />
+        <div className="vs-badge" aria-hidden="true"><span>VS</span></div>
+        <Face p={them} side="right" />
+      </div>
+      <p className="vs-ready">Get ready…</p>
     </div>
   );
 }
