@@ -12,7 +12,7 @@ import { cleanCountry } from '../src/lib/duelFace.js';
 export const config = { maxDuration: 10 };
 
 const TTL = 1800;                // rooms live 30 minutes
-const START_DELAY = 5000;        // shared countdown after the second player joins
+const START_DELAY = 8000;        // shared countdown after the second player joins (VS screen, then 3-2-1)
 const QUEUE = 'sb:q';
 const k = (code, part = '') => `sb:r:${code}${part}`;
 const now = () => Date.now();

@@ -13,7 +13,7 @@ import { unclearText } from '../lib/rush.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, sizeCls } from '../components/RushField.jsx';
 import { cleanCountry, countryOf, flagOf, initialsOf, hueOf } from '../lib/duelFace.js';
 const POLL_MS = 700;
-const VS_UNTIL = -3000; // the VS screen fills the shared 5 s countdown until 3 s before the start (timing unchanged)
+const VS_UNTIL = -3000; // the VS screen fills the shared countdown (8 s, from the server) until 3 s before the start
 
 let ac = null;
 function sfx(kind) {
@@ -21,7 +21,7 @@ function sfx(kind) {
     if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; ac = new C(); }
     if (ac.state === 'suspended') ac.resume();
     const notes = { perfect: [[880, 0.07], [1320, 0.12]], good: [[660, 0.1]], wrong: [[180, 0.18, 'sawtooth']],
-      lost: [[220, 0.12, 'square']], go: [[740, 0.12]], clash: [[196, 0.09, 'triangle'], [392, 0.16, 'triangle']], win: [[523, 0.1], [659, 0.1], [784, 0.1], [1046, 0.25]] }[kind] || [];
+      lost: [[220, 0.12, 'square']], go: [[740, 0.12]], clash: [[110, 0.08, 'sawtooth'], [196, 0.1, 'triangle'], [523, 0.12], [784, 0.22]], win: [[523, 0.1], [659, 0.1], [784, 0.1], [1046, 0.25]] }[kind] || [];
     let t = ac.currentTime;
     for (const [f, d, type] of notes) {
       const o = ac.createOscillator(), g = ac.createGain();
@@ -441,7 +441,7 @@ export default function Battle({ onClose }) {
   const done = words.filter((w) => t > w.at + w.fallMs + GRACE_MS || cleared.has(w.i)).length;
   return (
     <div className={`rush rush-play duel${shake ? ' shake' : ''}`} role="application" aria-label="Duel">
-      {phase === 'count' && t < VS_UNTIL && opp?.name && <VsIntro me={{ name, country: myCountry }} them={opp} onClash={() => sfx('clash')} />}
+      {phase === 'count' && t < VS_UNTIL && opp?.name && <VsIntro me={{ name, country: myCountry }} them={opp} leftMs={VS_UNTIL - t} onClash={() => { sfx('clash'); try { navigator.vibrate?.(40); } catch {} }} />}
       <header className="duel-hud">
         <div className="duel-side me">
           <span className="duel-name">{flagOf(myCountry) && <span className="duel-flag" aria-hidden="true">{flagOf(myCountry)}</span>}You</span>
@@ -502,30 +502,49 @@ export default function Battle({ onClose }) {
   );
 }
 
-/* ---------- VS screen: both players slide in and clash, during the countdown the server already gives ---------- */
+/* ---------- VS screen: both players fly in and clash, during the countdown the server gives ---------- */
 
-function Face({ p, side, me }) {
+const regionAr = (() => { try { return new Intl.DisplayNames(['ar'], { type: 'region' }); } catch { return null; } })();
+const countryName = (cc) => { try { return (cc && regionAr?.of(cc)) || ''; } catch { return ''; } };
+const SPARKS = Array.from({ length: 14 }, (_, i) => ({ a: (360 / 14) * i + (i % 2 ? 9 : 0), d: 70 + (i % 3) * 28 }));
+
+function Fighter({ p, side, me }) {
   const flag = flagOf(p.country);
+  const where = countryName(p.country);
   return (
-    <div className={`vs-card ${side}`}>
-      <span className="vs-avatar" style={{ '--h': hueOf(p.name) }} aria-hidden="true">{initialsOf(p.name)}</span>
+    <div className={`vs-fighter ${side}`}>
+      <div className="vs-avatar-wrap">
+        <span className="vs-avatar" style={{ '--h': hueOf(p.name) }} aria-hidden="true">{initialsOf(p.name)}</span>
+        {flag && <span className="vs-flag" role="img" aria-label={where || p.country}>{flag}</span>}
+      </div>
       <span className="vs-name" dir="auto">{p.name || 'Player'}</span>
-      {flag && <span className="vs-flag" role="img" aria-label={`Country ${p.country}`}>{flag}</span>}
-      {me && <span className="vs-you">You</span>}
+      <span className="vs-sub">{me ? 'أنت' : where || 'المنافس'}{me && where ? ` · ${where}` : ''}</span>
     </div>
   );
 }
 
-export function VsIntro({ me, them, onClash }) {
-  useEffect(() => { const id = setTimeout(() => onClash?.(), 520); return () => clearTimeout(id); }, []); // eslint-disable-line
+/** leftMs: how long the screen stays (until 3 s before the start), for the bar at the bottom. */
+export function VsIntro({ me, them, onClash, leftMs = 4000 }) {
+  const [ms] = useState(() => Math.max(1200, leftMs));
+  useEffect(() => { const id = setTimeout(() => onClash?.(), 820); return () => clearTimeout(id); }, []); // eslint-disable-line
   return (
-    <div className="vs-screen" role="status" aria-label={`${me.name} versus ${them.name}`}>
+    <div className="vs-screen" role="status" aria-label={`${me.name} ضد ${them.name}`} dir="ltr">
+      <div className="vs-bg" aria-hidden="true"><i className="vs-half left" /><i className="vs-half right" /><i className="vs-lines" /></div>
+      <p className="vs-title" lang="ar">مبارزة</p>
       <div className="vs-stage">
-        <Face p={me} side="left" me />
-        <div className="vs-badge" aria-hidden="true"><span>VS</span></div>
-        <Face p={them} side="right" />
+        <Fighter p={me} side="left" me />
+        <div className="vs-badge" aria-hidden="true">
+          <span>VS</span>
+          <i className="vs-ring" /><i className="vs-ring two" />
+          {SPARKS.map((k, i) => <i key={i} className="vs-spark" style={{ '--a': `${k.a}deg`, '--d': `${k.d}px` }} />)}
+        </div>
+        <Fighter p={them} side="right" />
       </div>
-      <p className="vs-ready">Get ready…</p>
+      <i className="vs-flash" aria-hidden="true" />
+      <div className="vs-foot" lang="ar" dir="rtl">
+        <p className="vs-ready">استعدّ، الكلمات ستبدأ بالسقوط</p>
+        <span className="vs-timer" aria-hidden="true"><i style={{ animationDuration: `${ms}ms` }} /></span>
+      </div>
     </div>
   );
 }
