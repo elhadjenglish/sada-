@@ -282,7 +282,7 @@ export default function Race({ onClose, onDuel }) {
 }
 
 /** The race on screen: sky, ground, rocks, bridges, the finish flag, your runner and, in a race duel, your opponent. */
-export function Track({ r, look, fx = [], caption, mic, onMenu, opp = null, children }) {
+export function Track({ r, look, fx = [], caption, mic, onMenu, opp = null, weapon = null, shots = [], incoming = 0, children }) {
   const x = r ? r.x : 0;
   const frozen = r && r.t < r.frozenUntil;
   const freezeLeft = frozen ? (r.frozenUntil - r.t) / FREEZE_MS : 0;
@@ -306,7 +306,9 @@ export function Track({ r, look, fx = [], caption, mic, onMenu, opp = null, chil
         <span className="race-time">{mmss(r?.t || 0)}</span>
       </header>
 
+      {incoming > 0 && <div className="race-incoming" dir="rtl" lang="ar" role="alert"><Icon name="flame" size={18} fill /> قفص قادم من {opp?.name || 'منافسك'}!</div>}
       <div className="race-world">
+        {opp && <div className="race-lane-back" style={{ backgroundPosition: `${-x}px 0` }} aria-hidden="true" />}
         <div className="race-ground" style={{ backgroundPosition: `${-x}px 0` }} />
         {onScreen.map((o) => {
           const sx = RUNNER_X + (o.at - x);
@@ -333,9 +335,18 @@ export function Track({ r, look, fx = [], caption, mic, onMenu, opp = null, chil
         {r && r.finish - x < 460 && <div className="race-flag" style={{ transform: `translate3d(${RUNNER_X + r.finish - x}px,0,0)` }} aria-hidden="true" />}
         {opp && <Opponent opp={opp} myX={x} />}
         <div className={`race-runner${frozen ? ' ice' : ''}${r?.waiting ? ' wait' : ''}`} style={{ left: RUNNER_X - 100 }}>
-          <Avatar look={look} mode={frozen ? 'frozen' : r?.waiting ? 'idle' : 'run'} size={look.kind === 'human' ? 100 : 112} />
+          <Avatar look={look} mode={frozen || r?.cage ? 'frozen' : r?.waiting ? 'idle' : 'run'} size={look.kind === 'human' ? 100 : 112} />
           {frozen && <span className="race-ice" style={{ opacity: 0.4 + 0.6 * freezeLeft }} aria-hidden="true" />}
+          {r?.cage && <span className="race-cage drop" aria-hidden="true"><i /><i /><i /><i /></span>}
         </div>
+        {r?.cage && (
+          <div className="race-cage-word" style={{ left: RUNNER_X - 50 }} dir="rtl" lang="ar">
+            <span>قل لتخرج:</span>
+            <b dir={r.cage.isAr ? 'rtl' : 'ltr'} lang={r.cage.isAr ? 'ar' : 'en'}>{r.cage.show}</b>
+            <i key={r.cage.at} style={{ animationDuration: `${Math.max(0, r.cage.until - r.t)}ms` }} />
+          </div>
+        )}
+        {shots.map((sh) => <span key={sh.id} className="race-shot" style={{ '--dx': `${Math.max(40, Math.min(330, RUNNER_X + sh.dx)) - RUNNER_X}px` }} aria-hidden="true"><i /><i /><i /></span>)}
         {fx.map((f) => <span key={f.id} className={`race-fx ${f.kind}`} style={{ left: Math.max(16, Math.min(300, f.x)) }} dir="auto">{f.text}</span>)}
       </div>
 
@@ -348,6 +359,14 @@ export function Track({ r, look, fx = [], caption, mic, onMenu, opp = null, chil
         </div>
       )}
 
+      {weapon && (
+        <button className={`race-weapon${weapon.charge >= weapon.max ? ' ready' : ''}`} onClick={weapon.onFire} disabled={weapon.charge < weapon.max}
+          dir="rtl" lang="ar" aria-label={weapon.charge >= weapon.max ? 'أطلق القفص على منافسك' : `القفص يمتلئ: ${weapon.charge} من ${weapon.max}`}>
+          <span className="race-weapon-cage" aria-hidden="true"><i /><i /><i /></span>
+          <span className="race-weapon-text">{weapon.charge >= weapon.max ? 'أطلق القفص!' : 'القفص'}</span>
+          <span className="race-pips" aria-hidden="true">{Array.from({ length: weapon.max }, (_, i) => <i key={i} className={i < weapon.charge ? 'on' : ''} />)}</span>
+        </button>
+      )}
       <footer className="race-foot ar-ui" dir="rtl" lang="ar">
         <div className={`rush-mic ${mic}`}><span className="rush-dot" aria-hidden="true" />
           <span className="race-caption" dir="ltr" lang="en">{caption?.text || (mic === 'hearing' ? '…' : 'تكلّم')}</span>
@@ -364,7 +383,7 @@ function Opponent({ opp, myX }) {
   const d = opp.x - myX;
   const sx = RUNNER_X + d;
   const flag = flagOf(opp.country);
-  const mode = opp.finished ? 'cheer' : opp.frozen ? 'frozen' : opp.waiting ? 'idle' : 'run';
+  const mode = opp.finished ? 'cheer' : opp.frozen || opp.caged > 0 ? 'frozen' : opp.waiting ? 'idle' : 'run';
   if (sx < -40 || sx > 440) {
     const ahead = d > 0;
     return (
@@ -375,6 +394,7 @@ function Opponent({ opp, myX }) {
   }
   return (
     <div className={`race-opp${opp.frozen ? ' ice' : ''}`} style={{ left: sx - 100 }}>
+      {opp.caged > 0 && <span className="race-cage" aria-hidden="true"><i /><i /><i /><i /></span>}
       <span className="race-opp-name" dir="auto">{flag ? `${flag} ` : ''}{opp.name}</span>
       <Avatar look={opp.look} mode={mode} size={opp.look?.kind === 'human' ? 100 : 112} />
     </div>

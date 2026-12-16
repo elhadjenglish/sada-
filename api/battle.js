@@ -8,7 +8,7 @@ import {
   duelSchedule, duelLength, replayDuel, duelWinner, logProblem, cleanLog, roomCode, validCode, connection, decideEnd,
 } from '../src/lib/battle.js';
 import { cleanCountry } from '../src/lib/duelFace.js';
-import { replayRace, raceView, raceDecide } from '../src/lib/race.js';
+import { replayRace, raceView, raceDecide, cleanAttacks, landAttacks } from '../src/lib/race.js';
 import { cleanAvatar } from '../src/lib/avatar.js';
 
 export const config = { maxDuration: 10 };
@@ -93,7 +93,16 @@ async function pollRace({ b, code, pid, m, me, opp, prev, os, t0, n, nowT, out }
 
   const meNow = iLost ? prev : state;
   const A = pid === 'A' ? meNow : os, B = pid === 'A' ? os : meNow;
-  const ra = replayRace(m.seed, A?.log || [], nowT), rb = replayRace(m.seed, B?.log || [], nowT);
+  // cages: the list of cages thrown at each runner is fixed by that runner's own poll, so it always hears of a cage
+  // before it lands; once stored, the same list is used by both phones and every replay
+  const [atkA, atkB] = await pipe([['GET', k(code, ':atk:A')], ['GET', k(code, ':atk:B')]]);
+  const atk = { A: cleanAttacks(parse(atkA)), B: cleanAttacks(parse(atkB)) };
+  const oppSide = pid === 'A' ? 'B' : 'A';
+  const oppRun = replayRace(m.seed, (pid === 'A' ? B : A)?.log || [], nowT, atk[oppSide]);
+  const mine = landAttacks(atk[pid], oppRun.fired, oppSide, nowT + 600);
+  if (!iLost && mine.length !== atk[pid].length) { atk[pid] = mine; await pipe([['SET', k(code, `:atk:${pid}`), JSON.stringify(mine), 'EX', TTL]]); }
+  out.attacks = atk[pid];
+  const ra = replayRace(m.seed, A?.log || [], nowT, atk.A), rb = replayRace(m.seed, B?.log || [], nowT, atk.B);
   const [rMe, rOpp] = pid === 'A' ? [ra, rb] : [rb, ra];
   out.me = raceView(rMe);
   out.opp = { ...oppInfo, graceLeftMs: c.graceLeftMs, left: !!os?.left, ...raceView(rOpp) };

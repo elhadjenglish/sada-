@@ -78,3 +78,11 @@ test('finishing, stars and best time', () => {
   assert.equal(saveRaceBest(90000, st), false);
   assert.equal(loadRaceBest(st), 80000);
 });
+
+test('an Arabic rock shows one short meaning', async () => {
+  const { shortAr } = await import('../src/lib/race.js');
+  assert.equal(shortAr('حديقة عامة (ويعني أيضًا: يركن السيارة)'), 'حديقة عامة');
+  assert.equal(shortAr('رضيع / طفل صغير'), 'رضيع');
+  assert.equal(shortAr('نافذة'), 'نافذة');
+  for (const s of [1, 2, 3, 4, 5]) for (const o of newRace(s).obstacles.filter((x) => x.kind === 'rockAr')) assert.ok(o.show.length <= 14, o.show);
+});

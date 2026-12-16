@@ -130,3 +130,41 @@ test('server: a race room, the opponent look, replayed positions and one result'
     assert.equal(tampered.end.winner, 'me', 'once decided, the result never changes');
   } finally { Date.now = realNow; }
 });
+
+test('server: cages thrown by one runner land on the other, the same for both phones', async () => {
+  const { CHARGE_MAX, FIRE } = await import('../src/lib/race.js');
+  fakeRedis();
+  const clock = { t: realNow() };
+  Date.now = () => clock.t;
+  try {
+    const a = await call({ action: 'create', game: 'race', name: 'A' });
+    const b = await call({ action: 'join', game: 'race', code: a.code, name: 'B' });
+    // A: a good runner who throws a cage as soon as it can
+    const r = newRace(a.seed); const logA = []; let t = 0; const said = new Set();
+    while (!r.over && t < 200000) {
+      t += 20; advance(r, t); if (r.over) break;
+      const last = logA.at(-1); if (last && r.t - last.t < 270) continue;
+      let alts = null;
+      const o = active(r)[0];
+      if (r.charge >= CHARGE_MAX) alts = [FIRE];
+      else if (o && o.kind === 'bridge' && r.waiting) alts = [o.words.join(' ')];
+      else if (o && o.kind !== 'bridge' && o.state === 'idle' && o.at - r.x < 160 && !said.has(o.id)) { alts = [o.say]; said.add(o.id); }
+      if (!alts) continue;
+      const [u] = cleanLog([{ t: r.t, alts, conf: [0.92] }]); logA.push(u); applyAnswer(r, u);
+    }
+    assert.ok(r.fired.length >= 1);
+    clock.t = b.startAt;
+    let seenB = null, endA = null, endB = null;
+    for (let tt = 0; tt < 220000 && !(endA && endB); tt += 700) {
+      clock.t = b.startAt + tt;
+      const ra = await call({ action: 'poll', code: a.code, pid: 'A', token: a.token, log: logA.filter((u) => u.t <= tt) });
+      const rb = await call({ action: 'poll', code: a.code, pid: 'B', token: b.token, log: [] });
+      if (rb.attacks?.length && !seenB) { seenB = rb.attacks[0]; assert.ok(seenB.landAt > tt, 'B hears of the cage before it lands'); }
+      if (seenB && rb.attacks?.[0]) assert.equal(rb.attacks[0].landAt, seenB.landAt, 'a stored cage never moves');
+      endA = endA || ra.end; endB = endB || rb.end;
+    }
+    assert.ok(seenB, 'the cage reached B');
+    assert.equal(endA.winner, 'me');
+    assert.ok(endB.me.cages >= 1);
+  } finally { Date.now = realNow; }
+});

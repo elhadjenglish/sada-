@@ -10,7 +10,8 @@ import { Icon, Spinner } from '../ui.jsx';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import { listenCandidates } from '../lib/pronounce.js';
 import { packWarmUp } from '../lib/speechPack.js';
-import { newRace, advance, applyAnswer, targetsFor, oppNow } from '../lib/race.js';
+import { newRace, advance, applyAnswer, targetsFor, oppNow, cleanAttacks, CHARGE_MAX, FIRE } from '../lib/race.js';
+import { loadPlayer, savePlayer, guessPlayer, COUNTRIES, countryNameAr, cleanPlayerName } from '../lib/player.js';
 import { cleanCountry, countryOf, flagOf } from '../lib/duelFace.js';
 import { loadAvatar } from '../lib/avatar.js';
 import { Avatar } from '../components/Person.jsx';
@@ -23,11 +24,12 @@ const VS_UNTIL = -3000;
 export default function RaceDuel({ onClose }) {
   const s = useStore();
   const support = useRef(rushVoiceSupport()).current;
-  const name = (s.profile?.name || 'Player').slice(0, 20);
-  const country = useRef(cleanCountry(s.profile?.country) || countryOf()).current;
+  const [player, setPlayer] = useState(loadPlayer);
+  const name = player?.name || 'Player';
+  const country = player?.country || '';
   const look = useRef(loadAvatar()).current;
-  const [phase, setPhase] = useState('lobby'); // lobby | busy | waiting | count | play | over
-  const phaseRef = useRef('lobby');
+  const [phase, setPhase] = useState(() => (loadPlayer() ? 'lobby' : 'profile')); // profile | lobby | busy | waiting | count | play | over
+  const phaseRef = useRef(phase);
   const setP = (p) => { phaseRef.current = p; setPhase(p); };
   const [err, setErr] = useState('');
   const [code, setCode] = useState('');
@@ -51,6 +53,8 @@ export default function RaceDuel({ onClose }) {
   const seen = useRef(new Set());
   const oppView = useRef(null);
   const quick = useRef(false);
+  const pendingFire = useRef(false);
+  const [shots, setShots] = useState([]);
 
   const serverNow = () => Date.now() + (clock.current?.offset || 0);
   const raceT = () => (sess.current?.startAt ? serverNow() - sess.current.startAt : -Infinity);
@@ -101,6 +105,12 @@ export default function RaceDuel({ onClose }) {
           oppView.current = r.opp.x != null ? r.opp : oppView.current;
           setOpp((o) => ({ ...(o || {}), ...r.opp, look: r.opp.look || o?.look || null }));
         }
+        if (Array.isArray(r.attacks) && race.current) {
+          // cages thrown at me: the server fixed when they land (always after this reply reaches me)
+          const have = race.current.attacks;
+          for (const a of cleanAttacks(r.attacks)) if (!have.some((h) => h.i === a.i && h.from === a.from)) have.push(a);
+          have.sort((x, y) => x.landAt - y.landAt);
+        }
         if (r.end) finish(r.end);
         if (phaseRef.current === 'waiting' && quick.current && Date.now() - lastRequeue > 10000) {
           lastRequeue = Date.now(); call({ action: 'requeue', code: ss.code }).catch(() => {});
@@ -135,6 +145,14 @@ export default function RaceDuel({ onClose }) {
       else if (e.type === 'unclear') addFx('لم أسمع جيداً، أعد', 'unclear');
       else if (e.type === 'smash') { sfx('smash'); buzz(120); addFx('تجمّدت!', 'smash', RUNNER_X + 20); }
       else if (e.type === 'finish') { sfx('win'); addFx('وصلت!', 'perfect', RUNNER_X); voice.current?.stop(); listening.current = false; }
+      else if (e.type === 'fire') {
+        sfx('bridge'); buzz(30); addFx('أرسلت قفصاً!', 'perfect', RUNNER_X + 40);
+        const id = Math.random().toString(36).slice(2);
+        const dx = (oppNow(oppView.current, raceT(), race.current.finish)?.x ?? race.current.x) - race.current.x;
+        setShots((v) => [...v, { id, dx }]); setTimeout(() => setShots((v) => v.filter((x) => x.id !== id)), 900);
+      }
+      else if (e.type === 'caged') { sfx('smash'); buzz(150); addFx('قفص!', 'smash', RUNNER_X + 20); voice.current?.stop(); listening.current = false; speaking.current = false; again(80); }
+      else if (e.type === 'free') { if (e.how === 'word') { sfx('break'); addFx('تحرّرت!', 'perfect', RUNNER_X + 20); } else addFx('انفتح القفص', 'unclear', RUNNER_X + 20); }
     }
   };
 
@@ -185,6 +203,16 @@ export default function RaceDuel({ onClose }) {
       const r = race.current;
       if (phaseRef.current === 'play' && r) {
         onEvents(advance(r, t));
+        if (pendingFire.current && !r.over) {
+          const last = log.current[log.current.length - 1];
+          if (r.charge < CHARGE_MAX) pendingFire.current = false;
+          else if (!last || r.t - last.t >= MIN_GAP_MS + 10) {
+            pendingFire.current = false;
+            const [u] = cleanLog([{ t: r.t, alts: [FIRE], conf: [] }]);
+            log.current = [...log.current, u];
+            onEvents(applyAnswer(r, u));
+          }
+        }
         const key = targetsFor(r).map((x) => `${x.id}:${x.word}`).join('|');
         if (!r.over && key !== activeKey.current && listening.current && !speaking.current) { voice.current?.stop(); listening.current = false; listen(); }
       }
@@ -223,6 +251,11 @@ export default function RaceDuel({ onClose }) {
     );
   }
 
+  if (phase === 'profile') {
+    return <PlayerForm initial={player || guessPlayer(s.profile?.name)} onSave={(p) => { setPlayer(savePlayer(p)); setP('lobby'); }}
+      onCancel={player ? () => setP('lobby') : close} />;
+  }
+
   if (phase === 'lobby' || phase === 'busy') {
     return (
       <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
@@ -230,7 +263,11 @@ export default function RaceDuel({ onClose }) {
         <div className="race-panel">
           <div className="race-hero" aria-hidden="true"><Avatar look={look} mode="idle" size={120} /></div>
           <p className="race-title">سباق ضد لاعب</p>
-          <p className="small race-best">{flagOf(country)} {name}</p>
+          <button className="rd-player" onClick={() => setP('profile')} aria-label="غيّر اسمك ودولتك">
+            <span className="rd-player-flag" aria-hidden="true">{flagOf(country) || '🏳'}</span>
+            <span className="rd-player-text"><b dir="auto">{name}</b><small>{countryNameAr(country)}</small></span>
+            <span className="rd-player-edit">تعديل</span>
+          </button>
           <button className="btn big wide race-go" disabled={phase === 'busy'} onClick={() => enter('quick')}>{phase === 'busy' ? <Spinner /> : 'ابحث عن منافس'}</button>
           <button className="btn ghost wide race-dress" disabled={phase === 'busy'} onClick={() => enter('create')}>أنشئ غرفة لصديق</button>
           <div className="rd-join">
@@ -287,11 +324,41 @@ export default function RaceDuel({ onClose }) {
   const o = phase === 'play' ? oppNow(oppView.current || { x: 0, t: 0 }, t, r.finish) : { x: 0 };
   const oppOnTrack = opp ? { ...o, name: opp.name, country: opp.country, look: opp.look } : null;
   return (
-    <Track r={r} look={look} fx={fx} caption={caption} mic={mic} onMenu={close} opp={oppOnTrack}>
+    <Track r={r} look={look} fx={fx} caption={caption} mic={mic} onMenu={close} opp={oppOnTrack} shots={shots}
+      incoming={phase === 'play' && r.attacks.some((a) => !a.done && a.landAt > r.t && a.landAt - r.t < 2200) ? 1 : 0}
+      weapon={phase === 'play' && !r.over ? { charge: r.charge, max: CHARGE_MAX, onFire: () => { pendingFire.current = true; } } : null}>
       {phase === 'count' && t < VS_UNTIL && opp?.name && <VsIntro me={me} them={opp} leftMs={VS_UNTIL - t} onClash={() => { sfx('smash'); buzz(40); }} />}
       {phase === 'count' && !(t < VS_UNTIL && opp?.name) && <div className="race-count" key={Math.ceil(-t / 1000)}>{t < 0 ? Math.min(3, Math.max(1, Math.ceil(-t / 1000))) : 'انطلق!'}</div>}
       {phase === 'play' && r.over && <div className="rd-wait" dir="rtl" lang="ar">وصلت! ننتظر النتيجة…</div>}
       {opp?.conn === 'lost' && phase === 'play' && <div className="rd-wait lost" dir="rtl" lang="ar">انقطع اتصال منافسك…</div>}
     </Track>
+  );
+}
+
+/** The learner's name and country for races and duels (first time: before the lobby). */
+function PlayerForm({ initial, onSave, onCancel }) {
+  const [name, setName] = useState(initial?.name || '');
+  const [cc, setCc] = useState(initial?.country || '');
+  const ok = cleanPlayerName(name).length >= 2;
+  const list = COUNTRIES.includes(cc) || !cc ? COUNTRIES : [cc, ...COUNTRIES];
+  return (
+    <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
+      <button className="race-x" onClick={onCancel} aria-label="رجوع"><Icon name="close" /></button>
+      <form className="race-panel" onSubmit={(e) => { e.preventDefault(); if (ok) onSave({ name, country: cc }); }}>
+        <p className="race-title">من أنت في السباق؟</p>
+        <p className="small race-best">يرى منافسوك اسمك وعلم دولتك.</p>
+        <label className="rd-field"><span>اسمك</span>
+          <input value={name} onChange={(e) => setName(e.target.value.slice(0, 20))} placeholder="مثلاً: Hadj" dir="auto" autoComplete="nickname" maxLength={20} />
+        </label>
+        <label className="rd-field"><span>دولتك</span>
+          <select value={cc} onChange={(e) => setCc(e.target.value)}>
+            <option value="">بدون علم</option>
+            {list.map((c) => <option key={c} value={c}>{flagOf(c)} {countryNameAr(c)}</option>)}
+          </select>
+        </label>
+        <div className="rd-preview" aria-hidden="true"><span>{flagOf(cc)}</span><b dir="auto">{cleanPlayerName(name) || '…'}</b></div>
+        <button type="submit" className="btn big wide race-go" disabled={!ok}>حفظ</button>
+      </form>
+    </div>
   );
 }

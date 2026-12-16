@@ -12,6 +12,7 @@ import { packWarmUp } from '../lib/speechPack.js';
 import { unclearText } from '../lib/rush.js';
 import { laneX, useFieldHeight, FallWord, FxLayer, sizeCls } from '../components/RushField.jsx';
 import { cleanCountry, countryOf, flagOf, initialsOf, hueOf } from '../lib/duelFace.js';
+import { loadPlayer } from '../lib/player.js';
 const POLL_MS = 700;
 const VS_UNTIL = -3000; // the VS screen fills the shared countdown (8 s, from the server) until 3 s before the start
 
@@ -56,8 +57,9 @@ export function saveDuel(d, storage = typeof localStorage !== 'undefined' ? loca
 
 export default function Battle({ onClose }) {
   const s = useStore();
-  const name = (s.profile?.name || 'Player').slice(0, 20);
-  const myCountry = useMemo(() => cleanCountry(s.profile?.country) || countryOf(), [s.profile?.country]);
+  const player = useMemo(() => loadPlayer(), []); // the name and country chosen for races and duels, if any
+  const name = (player?.name || s.profile?.name || 'Player').slice(0, 20);
+  const myCountry = useMemo(() => (player ? player.country : cleanCountry(s.profile?.country) || countryOf()), [player, s.profile?.country]);
   const support = useMemo(() => rushVoiceSupport(), []);
   const [phase, setPhase] = useState('lobby'); // lobby | waiting | count | play | ending | over
   const [busy, setBusy] = useState('');

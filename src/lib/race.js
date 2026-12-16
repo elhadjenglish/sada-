@@ -12,6 +12,10 @@ export const CONTACT = 34;       // px: a rock this close hits the runner
 export const FREEZE_MS = 2000;   // frozen after a hit
 export const GAP = 460;          // px between obstacles (never two on screen at once)
 export const START = 380;
+export const CHARGE_MAX = 3;     // perfect rocks / built bridges that fill the cage
+export const CAGE_MS = 4000;     // a cage opens by itself after this long
+export const CAGE_DELAY = 2000;  // a cage lands at least this long after it is thrown (time to warn the other phone)
+export const FIRE = '#fire';     // the log entry that throws a cage (kept by the server like any answer)
 export const PATTERN = ['rock', 'rockAr', 'rock', 'bridge', 'rockAr', 'rock', 'rockAr', 'bridge', 'rock', 'rockAr'];
 
 function rng32(seed) {
@@ -30,6 +34,11 @@ export function raceWords() {
   return w.items.filter((i) => i.level <= 4 && i.type !== 'Phrases' && !i.twin && /^[a-z]+$/i.test(i.en));
 }
 
+/** A rock shows one short meaning: no notes in brackets, only the first of several meanings ("رضيع / طفل صغير" → "رضيع"). */
+export function shortAr(ar) {
+  return String(ar || '').replace(/\s*[(（][^)）]*[)）]/g, '').split(/\s*[\/،,؛]\s*/)[0].trim();
+}
+
 export function newRace(seed = Date.now()) {
   const rnd = rng32(seed);
   const pool = shuffled(raceWords(), rnd);
@@ -46,11 +55,12 @@ export function newRace(seed = Date.now()) {
       return { id: `b${i}`, kind, at, en: s.en, ar: s.ar, words: ws, shown, built: 0, done: false };
     }
     const it = pool[wi++ % pool.length];
-    return { id: `r${i}`, kind, at, say: it.en, ar: it.ar, accept: it.accept || [], show: kind === 'rockAr' ? it.ar : it.en, state: 'idle' };
+    return { id: `r${i}`, kind, at, say: it.en, ar: it.ar, accept: it.accept || [], show: kind === 'rockAr' ? shortAr(it.ar) : it.en, state: 'idle' };
   });
   const finish = START + (PATTERN.length - 1) * GAP + 420;
   return { seed, t: 0, x: 0, finish, obstacles, frozenUntil: 0, waiting: false, over: false,
-    stats: { perfect: 0, close: 0, hits: 0, wrong: 0, planks: 0 }, missed: [] };
+    stats: { perfect: 0, close: 0, hits: 0, wrong: 0, planks: 0, cages: 0, escaped: 0 }, missed: [],
+    charge: 0, fired: [], attacks: [], cage: null };
 }
 
 const cleared = (o) => (o.kind === 'bridge' ? o.done : o.state !== 'idle');
@@ -62,6 +72,7 @@ export function active(r) {
 
 /** What the speech engine should listen for: each rock's word; for a bridge, the rest of its sentence. */
 export function targetsFor(r) {
+  if (r.cage) return [{ id: 'cage', word: r.cage.say, accept: r.cage.accept }];
   return active(r).map((o) => (o.kind === 'bridge'
     ? { id: o.id, word: o.words.slice(o.built).join(' ') }
     : { id: o.id, word: o.say, accept: o.accept }));
@@ -72,6 +83,17 @@ export function tick(r, dt) {
   const ev = [];
   if (r.over) return ev;
   r.t += dt;
+  for (const a of r.attacks) {
+    if (a.done || a.landAt > r.t) continue;
+    a.done = true;
+    if (r.cage) continue; // already caged: this one breaks on the bars
+    const w = cageWord(r.seed, a.i, a.from);
+    r.cage = { ...w, i: a.i, from: a.from, at: a.landAt, until: a.landAt + CAGE_MS };
+    r.stats.cages += 1;
+    ev.push({ type: 'caged', cage: r.cage });
+  }
+  if (r.cage && r.t >= r.cage.until) { const c = r.cage; r.cage = null; r.missed.push({ en: c.say, ar: c.ar }); ev.push({ type: 'free', how: 'time', cage: c }); }
+  if (r.cage) return ev;
   if (r.t < r.frozenUntil) return ev;
   let nx = r.x + RUN * dt;
   r.waiting = false;
@@ -126,7 +148,7 @@ export function applyBridge(r, o, alts = []) {
     const n = best - o.built;
     o.built = best; r.stats.planks += n;
     ev.push({ type: 'plank', o, n });
-    if (o.built >= o.words.length) { o.done = true; ev.push({ type: 'bridge', o }); }
+    if (o.built >= o.words.length) { o.done = true; r.charge = Math.min(CHARGE_MAX, r.charge + 1); ev.push({ type: 'bridge', o }); }
     return ev;
   }
   const first = words(alts[0] || '').filter((w) => !FILL.has(w))[0];
@@ -144,6 +166,7 @@ export function applyRocks(r, judged) {
     if (!o || o.kind === 'bridge' || o.state !== 'idle') continue;
     o.state = 'broken';
     r.stats[h.grade === 'perfect' ? 'perfect' : 'close'] += 1;
+    if (h.grade === 'perfect') r.charge = Math.min(CHARGE_MAX, r.charge + 1);
     ev.push({ type: 'break', o, grade: h.grade, ...(h.tip ? { tip: h.tip } : {}) });
   }
   return ev;
@@ -182,6 +205,17 @@ export function advance(r, t) {
 
 /** One recognised answer at the current race time: builds the bridge on screen, or else judges the rocks. */
 export function applyAnswer(r, u) {
+  if ((u.alts || [])[0] === FIRE) {
+    if (r.charge < CHARGE_MAX || r.over) return [];
+    r.charge = 0; r.fired.push(r.t);
+    return [{ type: 'fire', t: r.t }];
+  }
+  if (r.cage) {
+    const c = r.cage;
+    const j = evaluate([{ id: 'cage', word: c.say, accept: c.accept }], u.alts || [], u.conf || [], { acoustic: u.ac, snr: u.snr, phonemes: u.pk });
+    if (j.outcome === 'hit') { r.cage = null; r.stats.escaped += 1; return [{ type: 'free', how: 'word', cage: c, grade: j.hits[0]?.grade }]; }
+    return [{ type: j.outcome === 'unclear' ? 'unclear' : 'wrong', heard: j.heard }];
+  }
   const bridge = active(r).find((o) => o.kind === 'bridge');
   let ev = bridge ? applyBridge(r, bridge, u.alts || []) : [];
   const rocks = targetsFor(r).filter((x) => x.id[0] === 'r');
@@ -192,8 +226,9 @@ export function applyAnswer(r, u) {
 }
 
 /** Replays a runner's answer log (times in race ms, each a multiple of STEP) up to race time upTo. */
-export function replayRace(seed, log = [], upTo = Infinity) {
+export function replayRace(seed, log = [], upTo = Infinity, attacks = []) {
   const r = newRace(seed);
+  r.attacks = cleanAttacks(attacks);
   r.finishedAt = null;
   const mark = (ev) => { for (const e of ev) if (e.type === 'finish' && r.finishedAt == null) r.finishedAt = e.t; };
   for (const u of [...log].sort((a, b) => a.t - b.t)) {
@@ -210,6 +245,7 @@ export function raceView(r) {
   return {
     x: Math.round(r.x), t: r.t, finishedAt: r.finishedAt ?? null, hits: r.stats.hits, broke: r.stats.perfect + r.stats.close,
     frozen: r.t < r.frozenUntil ? r.frozenUntil - r.t : 0, waiting: !!r.waiting,
+    charge: r.charge, caged: r.cage ? Math.max(0, r.cage.until - r.t) : 0, cages: r.stats.cages, escaped: r.stats.escaped, fired: r.fired.length,
   };
 }
 
@@ -235,4 +271,36 @@ export function oppNow(v, nowT, finish) {
   if (v.waiting || frozenLeft > 0) return { ...v, frozen: frozenLeft > 0 };
   const run = Math.min(1500, elapsed - Math.max(0, v.frozen || 0));
   return { ...v, x: Math.min(finish, v.x + RUN * Math.max(0, run)), frozen: false };
+}
+
+/* ---------- cages: thrown by one runner, landing on the other ---------- */
+
+/** The word that opens cage number i (from the race seed, so both phones and the server agree). Half are Arabic. */
+export function cageWord(seed, i, from = 'A') {
+  const pool = raceWords();
+  const rnd = rng32((seed ^ 0x5ADA) + i * 7919 + (from === 'B' ? 104729 : 0));
+  const it = pool[Math.floor(rnd() * pool.length)];
+  const ar = rnd() < 0.5;
+  return { say: it.en, ar: it.ar, accept: it.accept || [], show: ar ? shortAr(it.ar) : it.en, isAr: ar };
+}
+
+/** Attacks as the server stores them: [{ i, from, landAt }], sorted, nothing else kept. */
+export function cleanAttacks(list) {
+  return (Array.isArray(list) ? list : []).slice(0, 50)
+    .filter((a) => a && Number.isInteger(a.i) && a.i >= 0 && Number.isFinite(a.landAt))
+    .map((a) => ({ i: a.i, from: a.from === 'B' ? 'B' : 'A', landAt: Math.round(a.landAt) }))
+    .sort((a, b) => a.landAt - b.landAt);
+}
+
+/**
+ * New cages for the victim, when the server first sees the thrower's FIRE entries: each lands CAGE_DELAY after it was
+ * thrown, and never sooner than `soonest` (so the victim's phone always hears of it before it lands).
+ */
+export function landAttacks(stored, firedTimes, from, soonest) {
+  const out = cleanAttacks(stored);
+  firedTimes.forEach((ft, i) => {
+    if (out.some((a) => a.i === i && a.from === from)) return;
+    out.push({ i, from, landAt: Math.round(Math.max(ft + CAGE_DELAY, soonest)) });
+  });
+  return cleanAttacks(out);
 }
