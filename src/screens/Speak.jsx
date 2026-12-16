@@ -4,7 +4,9 @@ import React, { useState } from 'react';
 import Rush from './Rush.jsx';
 import Battle from './Battle.jsx';
 import Worlds from './Worlds.jsx';
-import Race, { Fennec } from './Race.jsx';
+import Race from './Race.jsx';
+import { Avatar } from '../components/Person.jsx';
+import { loadAvatar } from '../lib/avatar.js';
 import { Icon } from '../ui.jsx';
 import { ProgressBar } from './Today.jsx';
 import { WORLDS } from '../lib/worlds.js';
@@ -50,7 +52,7 @@ export default function Speak({ initial = null }) {
       </section>
 
       <button className="card speak-race" onClick={() => setMode('race')}>
-        <span className="speak-race-art" aria-hidden="true"><Fennec running /></span>
+        <span className="speak-race-art" aria-hidden="true"><Avatar look={loadAvatar()} mode="run" size={60} /></span>
         <span className="speak-race-text">
           <span className="h3">سباق الكلام <span className="race-beta">تجريبي</span></span>
           <span className="small">اكسر الصخور بالكلمات وابنِ الجسور بالجمل حتى خط النهاية.</span>

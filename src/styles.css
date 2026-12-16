@@ -889,8 +889,8 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .race-hud .race-x { position: static; }
 .race-panel { width: min(360px, 100%); background: rgba(20,14,44,.72); border: 1px solid rgba(255,255,255,.14); border-radius: 26px;
   padding: 24px 20px; display: flex; flex-direction: column; align-items: center; gap: 14px; text-align: center; }
-.race-hero { width: 120px; height: 96px; display: grid; place-items: center; }
-.race-hero .fennec { width: 110px; height: 110px; }
+.race-hero { min-width: 120px; min-height: 96px; display: grid; place-items: end center; }
+.race-hero .fennec { width: 130px; height: 104px; }
 .race-title { margin: 0; font-size: 28px; font-weight: 800; }
 .race-beta { font-size: 12px; font-weight: 700; background: #FFD166; color: #241C45; border-radius: 999px; padding: 2px 8px; vertical-align: middle; }
 .race-rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; text-align: right; align-self: stretch; font-size: 15px; line-height: 1.6; }
@@ -939,15 +939,11 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .race-flag { width: 4px; height: 90px; background: #FFFFFF; border-radius: 2px; }
 .race-flag::after { content: ''; position: absolute; left: 4px; top: 0; width: 40px; height: 26px;
   background: repeating-conic-gradient(#241C45 0 25%, #FFFFFF 0 50%) 0 0 / 13px 13px; border-radius: 2px; }
-.race-runner { position: absolute; bottom: calc(26% - 12px); width: 84px; height: 84px; z-index: 2; }
-.race-runner .fennec { display: block; width: 84px; height: 84px; }
+.race-runner { position: absolute; bottom: calc(26% - 9px); width: 112px; height: 90px; z-index: 2; }
+.race-runner .fennec { display: block; width: 112px; height: 90px; }
 .race-runner.ice { animation: race-shiver .12s linear infinite; }
-.race-ice { position: absolute; inset: -6px -4px 2px; border-radius: 12px; background: linear-gradient(135deg, rgba(205,239,255,.85), rgba(124,199,242,.6));
+.race-ice { position: absolute; inset: 2px 0 6px 10px; border-radius: 12px; background: linear-gradient(135deg, rgba(205,239,255,.85), rgba(124,199,242,.6));
   box-shadow: inset 0 0 0 2px rgba(255,255,255,.8); }
-.fennec.run .fx-body { animation: race-bob .28s ease-in-out infinite; }
-.fennec.run .fx-legs.a { animation: race-legs .28s steps(1) infinite; }
-.fennec.run .fx-legs.b { opacity: 0; animation: race-legs .28s steps(1) .14s infinite; }
-.fennec:not(.run) .fx-legs.b { opacity: 0; }
 .race-fx { position: absolute; bottom: 52%; transform: translateX(-50%); white-space: nowrap; font-weight: 800; font-size: 18px; pointer-events: none;
   text-shadow: 0 2px 8px rgba(0,0,0,.45); animation: race-fx 1.3s ease-out forwards; }
 .race-fx.perfect { color: #9FE8CF; } .race-fx.close { color: #FFE7A8; } .race-fx.wrong { color: #FFB4A8; } .race-fx.unclear { color: #E6DEFF; font-size: 15px; }
@@ -977,8 +973,6 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .race-missed .muted { color: #D4CDF0; }
 .race-missed-en { font-family: var(--display); font-weight: 800; font-size: 17px; }
 .race-say { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.12); color: #FFFFFF; }
-@keyframes race-bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
-@keyframes race-legs { 0% { opacity: 1; } 50% { opacity: 0; } }
 @keyframes race-shiver { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(2px); } }
 @keyframes race-crumble { to { transform: scale(.2); opacity: 0; } }
 @keyframes race-shard { to { transform: rotate(var(--a)) translateX(60px) rotate(120deg); opacity: 0; } }
@@ -986,7 +980,7 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 @keyframes race-fx { 0% { transform: translate(-50%, 8px); opacity: 0; } 15% { transform: translate(-50%, 0); opacity: 1; } 100% { transform: translate(-50%, -46px); opacity: 0; } }
 @keyframes race-count { 0% { transform: scale(1.6); opacity: 0; } 30% { transform: scale(1); opacity: 1; } 100% { transform: scale(.9); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .fennec .fx-body, .fennec .fx-legs, .race-runner.ice, .race-fx, .race-count { animation: none !important; }
+  .fennec *, .race-runner.ice, .race-fx, .race-count { animation: none !important; }
   .race-fx { opacity: 1; }
 }
 .speak-race { flex-direction: row; align-items: center; gap: 12px; text-align: right; color: #FFFFFF; border-color: transparent;
@@ -994,3 +988,100 @@ body:has(.player) .toast { bottom: calc(150px + env(safe-area-inset-bottom, 0px)
 .speak-race-art { width: 64px; height: 64px; flex-shrink: 0; border-radius: 16px; background: rgba(255,255,255,.16); display: grid; place-items: center; }
 .speak-race-text { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; }
 .speak-race .h3 { color: #FFFFFF; }
+
+/* ---------- the fennec (Sada's runner) ---------- */
+.fennec { overflow: visible; --cy: .46s; }
+.fennec * { transform-box: view-box; }
+.fennec .fn-dust { opacity: 0; }
+/* gallop: hind legs push, front legs reach; far legs a little behind the near ones */
+.fn-run .fn-leg { animation: fn-thigh var(--cy) cubic-bezier(.45,0,.55,1) infinite; }
+.fn-run .fn-shin { animation: fn-shin var(--cy) ease-in-out infinite; }
+.fn-run .fn-leg.hind .fn-shin { animation-name: fn-hock; }
+.fn-run .fn-leg.hind.far, .fn-run .fn-leg.hind.far .fn-shin { animation-delay: calc(var(--cy) * -.12); }
+.fn-run .fn-leg.fore.near, .fn-run .fn-leg.fore.near .fn-shin { animation-delay: calc(var(--cy) * -.55); }
+.fn-run .fn-leg.fore.far, .fn-run .fn-leg.fore.far .fn-shin { animation-delay: calc(var(--cy) * -.67); }
+.fn-run .fn-all { animation: fn-gallop var(--cy) ease-in-out infinite; transform-origin: 58px 70px; }
+.fn-run .fn-tail { animation: fn-tail-run var(--cy) ease-in-out infinite; }
+.fn-run .fn-head { animation: fn-head-run var(--cy) ease-in-out infinite; }
+.fn-run .fn-ears { animation: fn-ears-run var(--cy) ease-in-out infinite; animation-delay: calc(var(--cy) * -.8); }
+.fn-run .fn-shadow { animation: fn-shadow var(--cy) ease-in-out infinite; transform-origin: 58px 91.5px; }
+.fn-run .fn-dust { opacity: 1; }
+.fn-run .fn-dust circle { animation: fn-dust calc(var(--cy) * 2) ease-out infinite; transform-origin: center; transform-box: fill-box; }
+.fn-run .fn-dust .d2 { animation-delay: calc(var(--cy) * -.7); }
+.fn-run .fn-dust .d3 { animation-delay: calc(var(--cy) * -1.3); }
+/* waiting: breathing, slow tail, blinking */
+.fn-idle .fn-body { animation: fn-breathe 2.2s ease-in-out infinite; transform-origin: 56px 70px; }
+.fn-idle .fn-tail { animation: fn-tail-idle 2.6s ease-in-out infinite; }
+.fn-idle .fn-head { animation: fn-look 4s ease-in-out infinite; }
+.fn-idle .fn-eye, .fn-run .fn-eye { animation: fn-blink 3.6s steps(1) infinite; }
+.fn-idle .fn-ears { animation: fn-ear-twitch 3.1s ease-in-out infinite; }
+.fn-cheer .fn-all { animation: fn-hop .7s cubic-bezier(.3,0,.4,1) infinite; transform-origin: 58px 90px; }
+.fn-cheer .fn-tail { animation: fn-tail-run .35s ease-in-out infinite; }
+@keyframes fn-thigh { 0% { transform: rotate(30deg); } 50% { transform: rotate(-32deg); } 100% { transform: rotate(30deg); } }
+@keyframes fn-shin { 0%, 40% { transform: rotate(0deg); } 60% { transform: rotate(70deg); } 82% { transform: rotate(18deg); } 100% { transform: rotate(0deg); } }
+@keyframes fn-hock { 0% { transform: rotate(12deg); } 40% { transform: rotate(-8deg); } 62% { transform: rotate(-48deg); } 85% { transform: rotate(-10deg); } 100% { transform: rotate(12deg); } }
+@keyframes fn-gallop { 0% { transform: translateY(0) rotate(0deg); } 30% { transform: translateY(-5px) rotate(-3deg); } 55% { transform: translateY(-1px) rotate(1.5deg); } 80% { transform: translateY(-3.5px) rotate(2.5deg); } 100% { transform: translateY(0) rotate(0deg); } }
+@keyframes fn-tail-run { 0%, 100% { transform: rotate(-6deg); } 50% { transform: rotate(10deg); } }
+@keyframes fn-head-run { 0%, 100% { transform: rotate(2deg); } 50% { transform: rotate(-3deg); } }
+@keyframes fn-ears-run { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-7deg); } }
+@keyframes fn-shadow { 0%, 100% { transform: scaleX(1); opacity: 1; } 30% { transform: scaleX(.82); opacity: .7; } 80% { transform: scaleX(.88); opacity: .8; } }
+@keyframes fn-dust { 0% { transform: translateX(0) scale(.4); opacity: 0; } 15% { opacity: .9; } 100% { transform: translateX(-26px) translateY(-6px) scale(1.6); opacity: 0; } }
+@keyframes fn-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.015, 1.035); } }
+@keyframes fn-tail-idle { 0%, 100% { transform: rotate(-4deg); } 50% { transform: rotate(9deg); } }
+@keyframes fn-look { 0%, 40%, 100% { transform: rotate(0deg); } 50%, 85% { transform: rotate(-6deg); } }
+@keyframes fn-blink { 0%, 93%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+@keyframes fn-ear-twitch { 0%, 70%, 100% { transform: rotate(0deg); } 74% { transform: rotate(-9deg); } 78% { transform: rotate(2deg); } }
+@keyframes fn-hop { 0%, 100% { transform: translateY(0) scale(1.04, .94); } 15% { transform: translateY(0) scale(.96, 1.06); } 50% { transform: translateY(-16px) scale(1, 1); } 85% { transform: translateY(0) scale(1.05, .93); } }
+
+/* ---------- the person runner ---------- */
+.person { overflow: visible; --cy: .52s; }
+.person * { transform-box: view-box; }
+.person .rn-dust { opacity: 0; }
+.rn-run .rn-all { animation: rn-stride calc(var(--cy) / 2) ease-in-out infinite; transform-origin: 40px 62px; }
+.rn-run .rn-body { transform: rotate(7deg); transform-origin: 40px 60px; }
+.rn-run .rn-leg { animation: rn-thigh var(--cy) cubic-bezier(.45,0,.55,1) infinite; }
+.rn-run .rn-shin { animation: rn-knee var(--cy) ease-in-out infinite; }
+.rn-run .rn-leg.far, .rn-run .rn-leg.far .rn-shin { animation-delay: calc(var(--cy) * -.5); }
+.rn-run .rn-arm { animation: rn-swing var(--cy) cubic-bezier(.45,0,.55,1) infinite; animation-delay: calc(var(--cy) * -.5); }
+.rn-run .rn-arm.far { animation-delay: 0s; }
+.rn-run .rn-arm .rn-fore { transform: rotate(-82deg); }
+.rn-run .rn-head { animation: rn-nod calc(var(--cy) / 2) ease-in-out infinite; }
+.rn-run .rn-tail { animation: rn-pony var(--cy) ease-in-out infinite; }
+.rn-run .rn-shadow { animation: rn-shadow calc(var(--cy) / 2) ease-in-out infinite; transform-origin: 40px 106.5px; }
+.rn-run .rn-dust { opacity: 1; }
+.rn-run .rn-dust circle { animation: fn-dust var(--cy) ease-out infinite; transform-origin: center; transform-box: fill-box; }
+.rn-run .rn-dust .d2 { animation-delay: calc(var(--cy) * -.5); }
+.rn-idle .rn-body { animation: rn-breathe 2.4s ease-in-out infinite; transform-origin: 40px 62px; }
+.rn-idle .rn-arm .rn-fore { transform: rotate(-12deg); }
+.rn-idle .rn-head { animation: fn-look 4.2s ease-in-out infinite; }
+.rn-idle .rn-eye, .rn-run .rn-eye { animation: fn-blink 3.4s steps(1) infinite; }
+.rn-idle .rn-tail { animation: fn-tail-idle 2.6s ease-in-out infinite; }
+.rn-frozen .rn-arm .rn-fore { transform: rotate(-30deg); }
+.rn-cheer .rn-all { animation: fn-hop .7s cubic-bezier(.3,0,.4,1) infinite; transform-origin: 40px 106px; }
+.rn-cheer .rn-arm.near { transform: rotate(-160deg); }
+.rn-cheer .rn-arm.far { transform: rotate(-150deg); }
+.rn-cheer .rn-arm .rn-fore { transform: rotate(-20deg); }
+@keyframes rn-thigh { 0% { transform: rotate(34deg); } 50% { transform: rotate(-42deg); } 100% { transform: rotate(34deg); } }
+@keyframes rn-knee { 0% { transform: rotate(18deg); } 20% { transform: rotate(78deg); } 45% { transform: rotate(40deg); } 60% { transform: rotate(4deg); } 100% { transform: rotate(18deg); } }
+@keyframes rn-swing { 0% { transform: rotate(-38deg); } 50% { transform: rotate(36deg); } 100% { transform: rotate(-38deg); } }
+@keyframes rn-stride { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3.5px); } }
+@keyframes rn-nod { 0%, 100% { transform: rotate(0deg); } 50% { transform: rotate(-3deg); } }
+@keyframes rn-pony { 0%, 100% { transform: rotate(-10deg); } 50% { transform: rotate(14deg); } }
+@keyframes rn-shadow { 0%, 100% { transform: scaleX(1); opacity: 1; } 50% { transform: scaleX(.85); opacity: .75; } }
+@keyframes rn-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.01, 1.025); } }
+@media (prefers-reduced-motion: reduce) { .person * { animation: none !important; } }
+.race-runner { display: flex; align-items: flex-end; justify-content: flex-end; }
+.race-dress { color: #FFFFFF; font-family: var(--arabic); border-color: rgba(255,255,255,.35); }
+.race-card-screen { overflow-y: auto; }
+.wd-panel { max-height: calc(100dvh - 40px); overflow-y: auto; gap: 12px; }
+.wd-preview { width: 100%; height: 160px; display: grid; place-items: end center; border-radius: 20px; padding-bottom: 6px;
+  background: linear-gradient(180deg, rgba(255,255,255,.04) 0%, rgba(255,255,255,.04) 78%, rgba(230,182,108,.5) 78%); }
+.wd-list { align-self: stretch; display: flex; flex-direction: column; gap: 12px; text-align: right; }
+.wd-row { display: flex; flex-direction: column; gap: 6px; }
+.wd-title { margin: 0; font-size: 14px; font-weight: 700; color: #E6DEFF; }
+.wd-opts { display: flex; flex-wrap: wrap; gap: 8px; }
+.wd-chip { min-height: 40px; padding: 0 14px; border-radius: 999px; background: rgba(255,255,255,.1); color: #FFFFFF; font-family: var(--arabic); font-weight: 700; font-size: 14px;
+  border: 2px solid transparent; }
+.wd-chip.on { background: #FFD166; color: #241C45; }
+.wd-swatch { width: 40px; height: 40px; border-radius: 50%; border: 3px solid rgba(255,255,255,.25); }
+.wd-swatch.on { border-color: #FFFFFF; box-shadow: 0 0 0 3px #FFD166; }

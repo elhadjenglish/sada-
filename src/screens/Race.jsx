@@ -6,12 +6,14 @@ import { useStore, logActivity } from '../lib/store.js';
 import { nativeAvailable, nativePause } from '../lib/native.js';
 import { speakOnce } from '../lib/speech.js';
 import { Icon } from '../ui.jsx';
+import { Avatar } from '../components/Person.jsx';
+import { OPTIONS, LABELS, loadAvatar, saveAvatar } from '../lib/avatar.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
 import { listenCandidates, evaluate } from '../lib/pronounce.js';
 import { packWarmUp } from '../lib/speechPack.js';
 import { newRace, tick, active, targetsFor, applyBridge, applyRocks, raceStars, loadRaceBest, saveRaceBest, FREEZE_MS } from '../lib/race.js';
 
-const RUNNER_X = 64;   // px from the left where the runner stands
+const RUNNER_X = 96;   // px from the left where the runner's nose meets a rock
 const GAP_W = 150;     // px width of a bridge gap
 
 let ac = null;
@@ -47,6 +49,7 @@ export default function Race({ onClose }) {
   const [pauseWhy, setPauseWhy] = useState('');
   const [best, setBest] = useState(loadRaceBest());
   const [newBest, setNewBest] = useState(false);
+  const [look, setLook] = useState(loadAvatar);
   const race = useRef(null);
   const voice = useRef(null);
   const listening = useRef(false);
@@ -203,12 +206,16 @@ export default function Race({ onClose }) {
     );
   }
 
+  if (phase === 'wardrobe') {
+    return <Wardrobe look={look} onChange={(l) => setLook(saveAvatar(l))} onDone={() => setP('intro')} />;
+  }
+
   if (phase === 'intro') {
     return (
       <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
         <button className="race-x" onClick={close} aria-label="إغلاق"><Icon name="close" /></button>
         <div className="race-panel">
-          <div className="race-hero" aria-hidden="true"><Fennec running /></div>
+          <div className="race-hero" aria-hidden="true"><Avatar look={look} mode="idle" size={130} /></div>
           <p className="race-title">سباق الكلام <span className="race-beta">تجريبي</span></p>
           <ul className="race-rules">
             <li><span className="race-rule-ico rock" aria-hidden="true" /> صخرة عليها كلمة: قلها لتكسرها.</li>
@@ -216,6 +223,7 @@ export default function Race({ onClose }) {
             <li><span className="race-rule-ico plank" aria-hidden="true" /> جسر ناقص: قل الجملة بالترتيب، كل كلمة لوح.</li>
             <li><span className="race-rule-ico ice" aria-hidden="true" /> إن وصلتك الصخرة تتجمّد ثانيتين.</li>
           </ul>
+          <button className="btn ghost wide race-dress" onClick={() => setP('wardrobe')}>غيّر شخصيتك</button>
           {best > 0 && <p className="small race-best">أفضل وقت لك: {mmss(best)}</p>}
           <button className="btn big wide race-go" onClick={start}>ابدأ السباق</button>
         </div>
@@ -230,6 +238,7 @@ export default function Race({ onClose }) {
       <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
         <button className="race-x" onClick={close} aria-label="إغلاق"><Icon name="close" /></button>
         <div className="race-panel">
+          <div className="race-hero" aria-hidden="true"><Avatar look={look} mode="cheer" size={130} /></div>
           <p className="race-title">وصلت!</p>
           <p className="race-stars" aria-label={`${stars} من 3 نجوم`}>{[1, 2, 3].map((i) => <span key={i} className={i <= stars ? 'on' : ''}>★</span>)}</p>
           <div className="race-stat-row">
@@ -305,8 +314,8 @@ export default function Race({ onClose }) {
           );
         })}
         {r && r.finish - x < 460 && <div className="race-flag" style={{ transform: `translate3d(${RUNNER_X + r.finish - x}px,0,0)` }} aria-hidden="true" />}
-        <div className={`race-runner${frozen ? ' ice' : ''}${r?.waiting ? ' wait' : ''}`} style={{ left: RUNNER_X - 42 }}>
-          <Fennec running={!frozen && !r?.waiting} />
+        <div className={`race-runner${frozen ? ' ice' : ''}${r?.waiting ? ' wait' : ''}`} style={{ left: RUNNER_X - 100 }}>
+          <Avatar look={look} mode={frozen ? 'frozen' : r?.waiting ? 'idle' : 'run'} size={look.kind === 'human' ? 100 : 112} />
           {frozen && <span className="race-ice" style={{ opacity: 0.4 + 0.6 * freezeLeft }} aria-hidden="true" />}
         </div>
         {fx.map((f) => <span key={f.id} className={`race-fx ${f.kind}`} style={{ left: Math.max(16, Math.min(300, f.x)) }} dir="auto">{f.text}</span>)}
@@ -351,23 +360,51 @@ function usedChips(o) {
   });
 }
 
-/** Sada's runner: a small fennec, drawn for the app. */
-export function Fennec({ running = true }) {
+/* ---------- wardrobe: fennec or person, and how the person looks (saved on this phone) ---------- */
+function Choice({ title, k, look, onChange, swatch }) {
   return (
-    <svg className={`fennec${running ? ' run' : ''}`} width="64" height="64" viewBox="0 0 64 64" aria-hidden="true">
-      <g className="fx-body">
-        <path d="M14 36c-6-2-10 2-11 8 4-2 8-2 11-1z" fill="#E9A45B" />
-        <ellipse cx="30" cy="38" rx="15" ry="10" fill="#F1B46A" />
-        <ellipse cx="30" cy="41" rx="9" ry="5" fill="#FBE3C2" />
-        <path d="M40 20l-3 13 9 2z" fill="#F1B46A" /><path d="M40.5 23l-1.6 8 4.7 1z" fill="#F7C9C9" />
-        <path d="M52 20l-3 14 8-2z" fill="#F1B46A" /><path d="M52.2 23.5l-1.8 8 4-1z" fill="#F7C9C9" />
-        <circle cx="47" cy="36" r="9" fill="#F1B46A" />
-        <path d="M51 38c4 0 7 1 8 3-2 2-6 2-9 1z" fill="#FBE3C2" />
-        <circle cx="59" cy="40.5" r="1.6" fill="#2A1C14" />
-        <circle cx="49" cy="34" r="1.8" fill="#2A1C14" /><circle cx="49.5" cy="33.4" r=".6" fill="#FFFFFF" />
-      </g>
-      <g className="fx-legs a"><rect x="22" y="45" width="4" height="11" rx="2" fill="#D98E45" /><rect x="36" y="45" width="4" height="11" rx="2" fill="#D98E45" /></g>
-      <g className="fx-legs b"><rect x="25" y="45" width="4" height="10" rx="2" fill="#D98E45" transform="rotate(25 27 45)" /><rect x="33" y="45" width="4" height="10" rx="2" fill="#D98E45" transform="rotate(-25 35 45)" /></g>
-    </svg>
+    <div className="wd-row">
+      <p className="wd-title">{title}</p>
+      <div className="wd-opts" role="radiogroup" aria-label={title}>
+        {OPTIONS[k].map((v) => (
+          <button key={v} role="radio" aria-checked={look[k] === v} className={`${swatch ? 'wd-swatch' : 'wd-chip'}${look[k] === v ? ' on' : ''}`}
+            style={swatch ? { background: v } : undefined} aria-label={swatch ? `${title} ${OPTIONS[k].indexOf(v) + 1}` : undefined}
+            onClick={() => onChange({ ...look, [k]: v })}>
+            {swatch ? null : LABELS[k]?.[v] || v}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function Wardrobe({ look, onChange, onDone }) {
+  const human = look.kind === 'human';
+  return (
+    <div className="race race-card-screen ar-ui" dir="rtl" lang="ar">
+      <button className="race-x" onClick={onDone} aria-label="رجوع"><Icon name="close" /></button>
+      <div className="race-panel wd-panel">
+        <p className="race-title">شخصيتك</p>
+        <div className="wd-preview" aria-hidden="true"><Avatar look={look} mode="idle" size={human ? 150 : 150} /></div>
+        <div className="wd-list">
+          <Choice title="الشخصية" k="kind" look={look} onChange={onChange} />
+          {human && (
+            <>
+              <Choice title="لون البشرة" k="skin" look={look} onChange={onChange} swatch />
+              <Choice title="غطاء الرأس" k="head" look={look} onChange={onChange} />
+              {look.head !== 'none' && <Choice title="لون غطاء الرأس" k="headColor" look={look} onChange={onChange} swatch />}
+              {look.head !== 'hijab' && <Choice title="الشعر" k="hair" look={look} onChange={onChange} />}
+              {look.head !== 'hijab' && look.hair !== 'bald' && <Choice title="لون الشعر" k="hairColor" look={look} onChange={onChange} swatch />}
+              <Choice title="القميص" k="shirt" look={look} onChange={onChange} />
+              <Choice title="لون القميص" k="shirtColor" look={look} onChange={onChange} swatch />
+              <Choice title="البنطال" k="pants" look={look} onChange={onChange} />
+              <Choice title="لون البنطال" k="pantsColor" look={look} onChange={onChange} swatch />
+              <Choice title="الحذاء" k="shoes" look={look} onChange={onChange} swatch />
+            </>
+          )}
+        </div>
+        <button className="btn big wide race-go" onClick={onDone}>تم</button>
+      </div>
+    </div>
   );
 }
