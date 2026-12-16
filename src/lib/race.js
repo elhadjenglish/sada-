@@ -4,7 +4,7 @@
 // Pure functions (the screen draws and listens): everything here is unit-tested and deterministic from the seed.
 import { WORLDS } from './worlds.js';
 import { BRIDGE_SENTENCES } from './raceContent.js';
-import { words } from './pronounce.js';
+import { words, evaluate } from './pronounce.js';
 
 export const RUN = 0.062;        // px per ms the runner covers (about 5 s between a rock appearing and contact)
 export const VIEW = 320;         // px ahead of the runner that are on screen
@@ -165,4 +165,74 @@ export function loadRaceBest(storage = typeof localStorage !== 'undefined' ? loc
 export function saveRaceBest(ms, storage = typeof localStorage !== 'undefined' ? localStorage : null) {
   try { const b = loadRaceBest(storage); if (!b || ms < b) { storage?.setItem(RACE_BEST_KEY, String(Math.round(ms))); return true; } } catch {}
   return false;
+}
+
+/* ---------- one rule set for the solo race, the race duel on the phone, and the server's replay ---------- */
+
+export const STEP = 20;               // ms: the race always moves in fixed steps, so a replay lands on the same frames
+export const RACE_MAX_MS = 240000;    // a race duel ends after 4 minutes whatever happens
+export const FINISH_WAIT_MS = 3000;   // after the first runner crosses the line, the other has this long to have crossed first
+
+/** Moves the race on in fixed steps until its clock reaches t. Returns the events. */
+export function advance(r, t) {
+  const ev = [];
+  while (!r.over && r.t + STEP <= t) ev.push(...tick(r, STEP));
+  return ev;
+}
+
+/** One recognised answer at the current race time: builds the bridge on screen, or else judges the rocks. */
+export function applyAnswer(r, u) {
+  const bridge = active(r).find((o) => o.kind === 'bridge');
+  let ev = bridge ? applyBridge(r, bridge, u.alts || []) : [];
+  const rocks = targetsFor(r).filter((x) => x.id[0] === 'r');
+  if (!ev.some((x) => x.type === 'plank') && rocks.length) {
+    ev = [...ev, ...applyRocks(r, evaluate(rocks, u.alts || [], u.conf || [], { acoustic: u.ac, snr: u.snr, phonemes: u.pk }))];
+  }
+  return ev;
+}
+
+/** Replays a runner's answer log (times in race ms, each a multiple of STEP) up to race time upTo. */
+export function replayRace(seed, log = [], upTo = Infinity) {
+  const r = newRace(seed);
+  r.finishedAt = null;
+  const mark = (ev) => { for (const e of ev) if (e.type === 'finish' && r.finishedAt == null) r.finishedAt = e.t; };
+  for (const u of [...log].sort((a, b) => a.t - b.t)) {
+    if (u.t > upTo || r.over) break;
+    mark(advance(r, u.t));
+    if (!r.over) applyAnswer(r, u);
+  }
+  mark(advance(r, Math.min(upTo, RACE_MAX_MS)));
+  return r;
+}
+
+/** What the server tells phones about a runner. */
+export function raceView(r) {
+  return {
+    x: Math.round(r.x), t: r.t, finishedAt: r.finishedAt ?? null, hits: r.stats.hits, broke: r.stats.perfect + r.stats.close,
+    frozen: r.t < r.frozenUntil ? r.frozenUntil - r.t : 0, waiting: !!r.waiting,
+  };
+}
+
+/**
+ * The race's result once it is decided: the first across the line wins (once the other could no longer have been
+ * earlier), or after RACE_MAX_MS the one further ahead. a, b: replays up to nowT. Returns null while still racing.
+ */
+export function raceDecide(a, b, nowT) {
+  const fa = a?.finishedAt ?? null, fb = b?.finishedAt ?? null;
+  if (fa != null && fb != null) return { winner: fa < fb ? 'A' : fb < fa ? 'B' : null, reason: 'finished' };
+  if (fa != null && nowT > fa + FINISH_WAIT_MS) return { winner: 'A', reason: 'finished' };
+  if (fb != null && nowT > fb + FINISH_WAIT_MS) return { winner: 'B', reason: 'finished' };
+  if (nowT > RACE_MAX_MS) { const xa = a?.x || 0, xb = b?.x || 0; return { winner: xa > xb ? 'A' : xb > xa ? 'B' : null, reason: 'time' }; }
+  return null;
+}
+
+/** Where the opponent probably is now, from the server's last view of them (it lags by a poll). */
+export function oppNow(v, nowT, finish) {
+  if (!v) return null;
+  const elapsed = Math.max(0, nowT - (v.t ?? nowT));
+  if (v.finishedAt != null) return { ...v, x: finish, finished: true, frozen: false };
+  const frozenLeft = Math.max(0, (v.frozen || 0) - elapsed);
+  if (v.waiting || frozenLeft > 0) return { ...v, frozen: frozenLeft > 0 };
+  const run = Math.min(1500, elapsed - Math.max(0, v.frozen || 0));
+  return { ...v, x: Math.min(finish, v.x + RUN * Math.max(0, run)), frozen: false };
 }

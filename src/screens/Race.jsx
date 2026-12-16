@@ -9,15 +9,16 @@ import { Icon } from '../ui.jsx';
 import { Avatar } from '../components/Person.jsx';
 import { OPTIONS, LABELS, loadAvatar, saveAvatar } from '../lib/avatar.js';
 import { createRushVoice, rushVoiceSupport } from '../lib/rushVoice.js';
-import { listenCandidates, evaluate } from '../lib/pronounce.js';
+import { listenCandidates } from '../lib/pronounce.js';
 import { packWarmUp } from '../lib/speechPack.js';
-import { newRace, tick, active, targetsFor, applyBridge, applyRocks, raceStars, loadRaceBest, saveRaceBest, FREEZE_MS } from '../lib/race.js';
+import { newRace, advance, applyAnswer, active, targetsFor, raceStars, loadRaceBest, saveRaceBest, FREEZE_MS } from '../lib/race.js';
+import { flagOf } from '../lib/duelFace.js';
 
-const RUNNER_X = 96;   // px from the left where the runner's nose meets a rock
+export const RUNNER_X = 96;   // px from the left where the runner's nose meets a rock
 const GAP_W = 150;     // px width of a bridge gap
 
 let ac = null;
-function sfx(kind) {
+export function sfx(kind) {
   try {
     if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; ac = new C(); }
     if (ac.state === 'suspended') ac.resume();
@@ -32,10 +33,10 @@ function sfx(kind) {
     }
   } catch {}
 }
-const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
-const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+export const buzz = (ms) => { try { navigator.vibrate?.(ms); } catch {} };
+export const mmss = (ms) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
 
-export default function Race({ onClose }) {
+export default function Race({ onClose, onDuel }) {
   const s = useStore();
   const support = useRef(rushVoiceSupport()).current;
   const [phase, setPhase] = useState('intro'); // intro | count | play | pause | over
@@ -59,6 +60,7 @@ export default function Race({ onClose }) {
   const activeKey = useRef('');
   const session = useRef(0);
   const seen = useRef(new Set());
+  const clockT = useRef(0);
 
   const addFx = (text, kind, x = RUNNER_X + 40) => {
     const id = Math.random().toString(36).slice(2);
@@ -117,13 +119,7 @@ export default function Race({ onClose }) {
           seen.current.add(session.current);
           const alts = e.alts || [];
           setCaption({ text: alts[0] || '', live: false });
-          const bridge = active(r).find((o) => o.kind === 'bridge');
-          let evs = bridge ? applyBridge(r, bridge, alts) : [];
-          const rocks = targetsFor(r).filter((t) => t.id[0] === 'r');
-          if (!evs.some((x) => x.type === 'plank') && rocks.length) {
-            evs = [...evs, ...applyRocks(r, evaluate(rocks, alts, e.conf || [], { acoustic: e.ac, snr: e.snr, phonemes: e.pk }))];
-          }
-          onEvents(evs);
+          onEvents(applyAnswer(r, { alts, conf: e.conf, ac: e.ac, snr: e.snr, pk: e.pk }));
         }
         again(60);
         break;
@@ -154,7 +150,8 @@ export default function Race({ onClose }) {
     const loop = (now) => {
       const r = race.current;
       if (!r || phaseRef.current !== 'play') return;
-      onEvents(tick(r, Math.min(64, now - last)));
+      clockT.current += Math.min(64, now - last);
+      onEvents(advance(r, clockT.current));
       last = now;
       // a new rock or bridge on screen: listen again for its words (unless the learner is mid-word)
       const key = targetsFor(r).map((t) => `${t.id}:${t.word}`).join('|');
@@ -179,6 +176,7 @@ export default function Race({ onClose }) {
   const start = () => {
     if (nativeAvailable) { try { nativePause(); } catch {} }
     race.current = newRace(Date.now());
+    clockT.current = 0;
     seen.current = new Set(); tech.current = 0; setFx([]); setCaption(null); setNewBest(false);
     setCount(3); setP('count');
   };
@@ -224,6 +222,7 @@ export default function Race({ onClose }) {
             <li><span className="race-rule-ico ice" aria-hidden="true" /> إن وصلتك الصخرة تتجمّد ثانيتين.</li>
           </ul>
           <button className="btn ghost wide race-dress" onClick={() => setP('wardrobe')}>غيّر شخصيتك</button>
+          {onDuel && <button className="btn ghost wide race-dress" onClick={() => { voice.current?.stop(); onDuel(); }}>سابق لاعباً آخر</button>}
           {best > 0 && <p className="small race-best">أفضل وقت لك: {mmss(best)}</p>}
           <button className="btn big wide race-go" onClick={start}>ابدأ السباق</button>
         </div>
@@ -266,7 +265,24 @@ export default function Race({ onClose }) {
     );
   }
 
-  /* ---------- the track ---------- */
+  return (
+    <Track r={r} look={look} fx={fx} caption={caption} mic={mic} onMenu={() => pause('menu')}>
+      {phase === 'count' && <div className="race-count" key={count}>{count || 'انطلق!'}</div>}
+      {phase === 'pause' && (
+        <div className="race-overlay ar-ui" dir="rtl" lang="ar">
+          <div className="race-panel">
+            <p className="h2">{pauseWhy === 'permission' ? 'نحتاج إذن الميكروفون' : pauseWhy === 'technical' ? 'تعذّر الاستماع' : 'متوقف مؤقتاً'}</p>
+            <button className="btn big wide race-go" onClick={() => { tech.current = 0; setP('play'); }}>تابع</button>
+            <button className="btn ghost wide" onClick={close}>خروج</button>
+          </div>
+        </div>
+      )}
+    </Track>
+  );
+}
+
+/** The race on screen: sky, ground, rocks, bridges, the finish flag, your runner and, in a race duel, your opponent. */
+export function Track({ r, look, fx = [], caption, mic, onMenu, opp = null, children }) {
   const x = r ? r.x : 0;
   const frozen = r && r.t < r.frozenUntil;
   const freezeLeft = frozen ? (r.frozenUntil - r.t) / FREEZE_MS : 0;
@@ -282,9 +298,10 @@ export default function Race({ onClose }) {
       </div>
 
       <header className="race-hud ar-ui" dir="rtl" lang="ar">
-        <button className="race-x" onClick={() => pause('menu')} aria-label="إيقاف مؤقت"><Icon name="pause" /></button>
+        <button className="race-x" onClick={onMenu} aria-label={opp ? 'خروج' : 'إيقاف مؤقت'}><Icon name={opp ? 'close' : 'pause'} /></button>
         <div className="race-progress" role="progressbar" aria-label="المسافة" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((x / (r?.finish || 1)) * 100)}>
           <i style={{ transform: `scaleX(${x / (r?.finish || 1)})` }} />
+          {opp && <b className="race-progress-opp" style={{ right: `calc(${Math.min(1, opp.x / (r?.finish || 1)) * 100}% - 7px)` }} aria-hidden="true" />}
         </div>
         <span className="race-time">{mmss(r?.t || 0)}</span>
       </header>
@@ -314,6 +331,7 @@ export default function Race({ onClose }) {
           );
         })}
         {r && r.finish - x < 460 && <div className="race-flag" style={{ transform: `translate3d(${RUNNER_X + r.finish - x}px,0,0)` }} aria-hidden="true" />}
+        {opp && <Opponent opp={opp} myX={x} />}
         <div className={`race-runner${frozen ? ' ice' : ''}${r?.waiting ? ' wait' : ''}`} style={{ left: RUNNER_X - 100 }}>
           <Avatar look={look} mode={frozen ? 'frozen' : r?.waiting ? 'idle' : 'run'} size={look.kind === 'human' ? 100 : 112} />
           {frozen && <span className="race-ice" style={{ opacity: 0.4 + 0.6 * freezeLeft }} aria-hidden="true" />}
@@ -336,16 +354,29 @@ export default function Race({ onClose }) {
         </div>
       </footer>
 
-      {phase === 'count' && <div className="race-count" key={count}>{count || 'انطلق!'}</div>}
-      {phase === 'pause' && (
-        <div className="race-overlay ar-ui" dir="rtl" lang="ar">
-          <div className="race-panel">
-            <p className="h2">{pauseWhy === 'permission' ? 'نحتاج إذن الميكروفون' : pauseWhy === 'technical' ? 'تعذّر الاستماع' : 'متوقف مؤقتاً'}</p>
-            <button className="btn big wide race-go" onClick={() => { tech.current = 0; setP('play'); }}>تابع</button>
-            <button className="btn ghost wide" onClick={close}>خروج</button>
-          </div>
-        </div>
-      )}
+      {children}
+    </div>
+  );
+}
+
+/** The opponent on the lane behind yours; off screen, a marker at the edge shows how far ahead or behind they are. */
+function Opponent({ opp, myX }) {
+  const d = opp.x - myX;
+  const sx = RUNNER_X + d;
+  const flag = flagOf(opp.country);
+  const mode = opp.finished ? 'cheer' : opp.frozen ? 'frozen' : opp.waiting ? 'idle' : 'run';
+  if (sx < -40 || sx > 440) {
+    const ahead = d > 0;
+    return (
+      <span className={`race-opp-ind ${ahead ? 'ahead' : 'behind'}`} dir="rtl" lang="ar">
+        {flag && <span aria-hidden="true">{flag}</span>}<b dir="auto">{opp.name}</b> {ahead ? '+' : '−'}{Math.round(Math.abs(d) / 20)} م
+      </span>
+    );
+  }
+  return (
+    <div className={`race-opp${opp.frozen ? ' ice' : ''}`} style={{ left: sx - 100 }}>
+      <span className="race-opp-name" dir="auto">{flag ? `${flag} ` : ''}{opp.name}</span>
+      <Avatar look={opp.look} mode={mode} size={opp.look?.kind === 'human' ? 100 : 112} />
     </div>
   );
 }

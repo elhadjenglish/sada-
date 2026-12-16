@@ -5,6 +5,7 @@ import Rush from './Rush.jsx';
 import Battle from './Battle.jsx';
 import Worlds from './Worlds.jsx';
 import Race from './Race.jsx';
+import RaceDuel from './RaceDuel.jsx';
 import { Avatar } from '../components/Person.jsx';
 import { loadAvatar } from '../lib/avatar.js';
 import { Icon } from '../ui.jsx';
@@ -24,7 +25,8 @@ export default function Speak({ initial = null }) {
   if (mode === 'worlds') return <Worlds onClose={() => setMode(null)} onFreePlay={() => setMode('solo')} onDuel={() => setMode('duel')} />;
   if (mode === 'duel') return <Battle onClose={() => setMode(null)} />;
   if (mode === 'solo') return <Rush onClose={() => setMode(null)} />;
-  if (mode === 'race') return <Race onClose={() => setMode(null)} />;
+  if (mode === 'race') return <Race onClose={() => setMode(null)} onDuel={() => setMode('raceDuel')} />;
+  if (mode === 'raceDuel') return <RaceDuel onClose={() => setMode('race')} />;
 
   const pos = worldsPosition();
   const best = loadRushStats().best;
